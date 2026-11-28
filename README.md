@@ -67,6 +67,38 @@ To run the standalone Rich terminal demo in `src/hello_world/`:
 uv run python src/hello_world/main.py
 ```
 
+## Development & Code Quality
+
+This repository uses **Ruff** (linting and formatting), **pytest** (unit tests), and **pre-commit** (`.pre-commit-config.yaml`) to catch issues locally before they reach GitHub Actions CI.
+
+### 1. Enable pre-commit hooks (one-time per clone)
+
+For security, Git does not auto-enable hooks when you clone a repository. After running `uv sync`, run:
+
+```powershell
+uv run pre-commit install
+```
+
+This installs a local Git hook in `.git/hooks/pre-commit` that automatically runs `ruff check .`, `ruff format --check .`, and `pytest` before every `git commit`.
+
+- **Run all hooks manually:** `uv run pre-commit run --all-files`
+- **Bypass for a work-in-progress commit:** `git commit --no-verify -m "WIP: ..."` (or use **Commit (No Verify)** in VS Code's Source Control menu if `"git.allowNoVerifyCommit": true` is enabled in your VS Code User settings).
+
+### 2. Running checks manually
+
+```powershell
+# Check lint rules and formatting without modifying files
+uv run ruff check .
+uv run ruff format --check .
+
+# Auto-fix safe lint issues and format files
+uv run ruff check --fix .
+uv run ruff format .
+
+# Run unit tests
+uv run pytest
+```
+
 ## Docker
 
 Build and run the container locally (exposing port `8080`, matching Cloud Run's default `$PORT`):
@@ -82,16 +114,30 @@ Then open `http://127.0.0.1:8080/ui` (or any of the endpoints above) in your bro
 
 ```text
 gcp-hello-world/
+|-- .github/
+|   |-- workflows/
+|   |   |-- ci.yml                  # PR lint, format, and pytest checks
+|   |   `-- release-drafter.yml     # Draft release notes on merge to main
+|   |-- pull_request_template.md
+|   `-- release-drafter.yml
+|-- .vscode/
+|   `-- settings.json               # Workspace Ruff & Pylance settings
+|-- docs/
+|   `-- project-setup-runbook.md    # Project setup and tooling runbook
 |-- src/
 |   |-- gcp_hello_world/
 |   |   |-- __init__.py
-|   |   |-- logic.py        # Greeting generation logic
-|   |   |-- main.py         # FastAPI app + mounted Gradio UI
-|   |   `-- ui.py           # Gradio Blocks interface
+|   |   |-- logic.py                # Greeting generation logic
+|   |   |-- main.py                 # FastAPI app + mounted Gradio UI
+|   |   `-- ui.py                   # Gradio Blocks interface
 |   `-- hello_world/
 |       |-- __init__.py
-|       `-- main.py         # Standalone Rich CLI demo
+|       `-- main.py                 # Standalone Rich CLI demo
+|-- tests/
+|   `-- test_logic.py               # Unit tests for greeting logic
 |-- .dockerignore
+|-- .gitignore
+|-- .pre-commit-config.yaml
 |-- .python-version
 |-- Dockerfile
 |-- pyproject.toml
