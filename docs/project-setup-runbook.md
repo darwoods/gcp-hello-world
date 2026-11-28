@@ -88,14 +88,12 @@ Keep `__init__.py` free of startup side effects, isolate logging in its own modu
       Path("logs").mkdir(exist_ok=True)
       log_level = os.getenv("LOG_LEVEL", "INFO").upper()
 
-      formatter = logging.Formatter(
-          "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
-      )
+      formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
       file_handler = RotatingFileHandler(
           "logs/app.log",
           maxBytes=5_000_000,  # 5 MB per file
-          backupCount=3,       # Keep 3 rotated backups
+          backupCount=3,  # Keep 3 rotated backups
           encoding="utf-8",
       )
       file_handler.setFormatter(formatter)
