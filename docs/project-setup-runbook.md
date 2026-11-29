@@ -166,18 +166,11 @@ Create `.vscode/settings.json` in the project root and commit it to Git:
 > **Important:** Do **not** set `"python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python"`. On Windows, `uv` creates `.venv\Scripts\python.exe`, not `.venv/bin/python`. Leave `python.defaultInterpreterPath` unset so VS Code detects `.venv` automatically on any operating system.
 
 ### 1A.4 Set Up the Package Layout (`src/my_project/`)
-1. Keep `src/my_project/__init__.py` free of startup side effects:
+1. Keep `src/my_project/__init__.py` minimal and free of startup side effects:
 ```python
 """My Project package."""
-
-from importlib.metadata import PackageNotFoundError, version
-
-# Read the installed package version from pyproject.toml metadata
-try:
-    __version__ = version("my-project")
-except PackageNotFoundError:
-    __version__ = "0.0.0-dev"
 ```
+> **Why include a one-line docstring?** It gives Pylance a description to show on hover, satisfies docstring linters, and signals that the file is intentionally minimal rather than empty by mistake.
 
 2. Create `src/my_project/logging_config.py` for rotating file logs and console output:
 ```python
