@@ -1,12 +1,19 @@
 # A simple Cloud Run hybrid demo
 
+import logging
+
 import gradio as gr
 from fastapi import FastAPI
 
+from .logging_config import setup_logging
 from .logic import generate_greeting
 from .ui import build_gradio_app
 
+setup_logging()
+logger = logging.getLogger(__name__)
+
 app = FastAPI(title="Cloud Run Hybrid Test")
+logger.info("Cloud Run Hybrid Test initialized")
 
 
 @app.get("/")

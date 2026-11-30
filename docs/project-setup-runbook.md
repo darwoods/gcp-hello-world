@@ -172,43 +172,46 @@ Create `.vscode/settings.json` in the project root and commit it to Git:
 ```
 > **Why include a one-line docstring?** It gives Pylance a description to show on hover, satisfies docstring linters, and signals that the file is intentionally minimal rather than empty by mistake.
 
-2. Create `src/my_project/logging_config.py` for rotating file logs and console output:
+2. Add `python-json-logger` and create `src/my_project/logging_config.py` for console-only structured JSON logging:
+```powershell
+# Install python-json-logger as a runtime dependency
+uv add python-json-logger
+```
 ```python
 import logging
 import os
-from logging.handlers import RotatingFileHandler
-from pathlib import Path
+
+from pythonjsonlogger.json import JsonFormatter
 
 
-def setup_logging() -> logging.Logger:
-    # Create the local logs directory if it does not exist
-    Path("logs").mkdir(exist_ok=True)
+def setup_logging() -> None:
+    """Configure root logging to emit structured JSON to the console."""
     log_level = os.getenv("LOG_LEVEL", "INFO").upper()
 
-    formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
-
-    # Rotate log files at 5 MB and keep up to 3 backup files
-    file_handler = RotatingFileHandler(
-        "logs/app.log",
-        maxBytes=5_000_000,
-        backupCount=3,
-        encoding="utf-8",
+    # Format logs as single-line JSON with 'severity' for Google Cloud Logging
+    formatter = JsonFormatter(
+        "%(asctime)s %(levelname)s %(name)s %(message)s",
+        rename_fields={"levelname": "severity"},
     )
-    file_handler.setFormatter(formatter)
 
-    # Stream logs to stdout so Docker and Cloud Run capture them
     console_handler = logging.StreamHandler()
     console_handler.setFormatter(formatter)
 
+    # force=True ensures existing handlers (such as Uvicorn) use this JSON handler
     logging.basicConfig(
         level=getattr(logging, log_level, logging.INFO),
-        handlers=[file_handler, console_handler],
+        handlers=[console_handler],
+        force=True,
     )
-    return logging.getLogger("my_project")
 ```
+> **Why console-only JSON?** In Docker and Cloud Run, container disks are ephemeral and `stdout`/`stderr` are captured automatically into **Cloud Logging**. Single-line JSON with `"severity"` lets Cloud Logging filter by log level and group multi-line tracebacks into one entry.
+>
+> **Larger multi-service systems:** For large microservice architectures that need automatic per-request context binding (`request_id`, `user_id`), consider `structlog` instead.
 
-3. Create `src/my_project/main.py` as your entry point:
+3. Create `src/my_project/main.py` as your entry point (and use `logging.getLogger(__name__)` inside modules):
 ```python
+import logging
+
 from my_project.logging_config import setup_logging
 
 
@@ -217,7 +220,8 @@ def add(a: int, b: int) -> int:
 
 
 def main() -> None:
-    logger = setup_logging()
+    setup_logging()
+    logger = logging.getLogger(__name__)
     logger.info("Application started.")
 
 
