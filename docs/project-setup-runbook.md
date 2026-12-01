@@ -272,6 +272,10 @@ Copy `.env.example` to `.env` (`Copy-Item .env.example .env`) only if you need l
 ```gitignore
 # Local secrets
 .env
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
 ```
 > **Note:** Double-check `.gitignore` for any other files or folders your project creates (such as local log files like `logs/` or `*.log`, generated data, or temporary outputs) so they are not committed to Git.
 
@@ -614,16 +618,26 @@ Once your app structure and `uv.lock` are stable, add `.dockerignore` and `Docke
 
 1. **`.dockerignore`** (keeps the Docker build context small and excludes secrets and local caches):
 ```dockerignore
+# Exclude Git history, GitHub workflows, and local editor/hook config
 .git
+.gitignore
 .github
 .vscode
+.pre-commit-config.yaml
+
+# Exclude local virtual environment and secrets
 .venv
 .env
+
+# Exclude Python bytecode and tool caches
 __pycache__
-*.pyc
-tests/
+*.py[oc]
 .pytest_cache
 .ruff_cache
+
+# Exclude tests and documentation not needed at runtime
+tests/
+docs/
 ```
 > **Note:** Double-check `.dockerignore` for any other project-specific files or folders (such as local log files like `logs/` or `*.log`, sample data, or docs) so they are not copied into the Docker image.
 
@@ -670,37 +684,62 @@ docker run --rm -p 8080:8080 my-project
 
 ### 5.1 Prerequisite: Install and Sign In to Google Cloud CLI
 Run this one-time setup on your Windows computer:
-1. Download and run the official Windows installer from the [Google Cloud CLI installation page](https://cloud.google.com/sdk/docs/install#windows).
-2. Restart VS Code so `gcloud` loads into `PATH`.
-3. Verify the installation and sign in from the VS Code terminal:
+1. Download and run the official Windows installer from the [Google Cloud CLI Windows installation guide](https://docs.cloud.google.com/sdk/docs/install-sdk?hl=en#windows).
+2. Complete the **`gcloud init` installer prompt** (before restarting VS Code):
+   - At the end of installation, the wizard asks to **Start Google Cloud SDK Shell** and **Run `gcloud init`**. Leave both checked and click **Finish**.
+   - A shell window opens and runs `gcloud init`. When prompted *"Would you like to sign in (Y/n)?"*, enter `Y` and sign in with your Google account in the browser.
+   - After sign-in, select an existing cloud project from the numbered list (or choose the option to create a new project). If you prefer to create a new project and link Billing in the browser first, you can select any existing project now and switch to the new project in [Section 5.2](#52-create-or-select-a-google-cloud-project-and-link-billing).
+   - If asked *"Do you want to configure a default Compute Region and Zone? (Y/n)"*, enter `n` (or select your preferred region). Cloud Run deployment specifies `--region` explicitly in [Section 5.6](#56-deploy-to-cloud-run). Alternatively, set a default Cloud Run region from any terminal (`europe-west1` in Belgium is a Tier 1 lowest-cost region with low latency to Dublin):
+```powershell
+# Set the default Cloud Run region (europe-west1 = Belgium, Tier 1 pricing, low latency to Dublin)
+gcloud config set run/region europe-west1
+```
+3. Restart VS Code so `gcloud` loads into `PATH`.
+4. Verify the installation and active account in the VS Code terminal:
 ```powershell
 # Confirm gcloud is installed and available on PATH
 gcloud --version
 
-# Sign in to your Google account in the browser
-gcloud auth login
+# Confirm your Google account is signed in (run 'gcloud auth login' only if no account is listed)
+gcloud auth list
 ```
 
-### 5.2 Create a Google Cloud Project and Link Billing
-1. Open the [Google Cloud Console](https://console.cloud.google.com/) in your browser.
-2. Click the project dropdown at the top, select **New Project**, enter a project name, note the **Project ID**, and click **Create**.
-3. Open **Billing** in the Cloud Console and link an active billing account to the new project.
+### 5.2 Create (or Select) a Google Cloud Project and Link Billing
+1. If you already created or selected your target project during `gcloud init` in [Section 5.1](#51-prerequisite-install-and-sign-in-to-google-cloud-cli), skip to step 3.
+2. Otherwise, open the [Google Cloud Console](https://console.cloud.google.com/), click the project dropdown at the top, select **New Project**, enter a project name, note the **Project ID**, and click **Create**.
+3. Open **Billing** in the Cloud Console and link an active billing account to your project.
    - *Note:* Artifact Registry and Cloud Run require an active billing account even when usage stays within the free tier.
 
 ### 5.3 Enable APIs and Create an Artifact Registry Repository
-1. In the Cloud Console top search bar, open **Artifact Registry**, click **Enable**, and wait for the API to activate.
-2. Click **Create Repository** and configure it:
-   - **Name:** Enter a short repository name (for example, `apps`).
-   - **Format:** Select **Docker**.
-   - **Location type / Region:** Select a **Region** close to you or your users (for example, `europe-west2` or `us-central1`).
-3. Search for **Cloud Run** in the top search bar and click **Enable** (or enable both APIs from the VS Code terminal):
+1. **Set your active Google Cloud project** in the VS Code terminal so all later `gcloud` commands target the right project:
 ```powershell
 # Set your active Google Cloud project in gcloud
 gcloud config set project <PROJECT_ID>
-
+```
+2. **Enable the Artifact Registry and Cloud Run APIs** using either method:
+   - **Option A (Cloud Console):**
+     - Search for **Artifact Registry** in the top search bar, open it, and click **Enable**.
+     - Search for **Cloud Run** in the top search bar, open it, and click **Enable**.
+   - **Option B (VS Code terminal):**
+```powershell
 # Enable both Artifact Registry and Cloud Run APIs
 gcloud services enable artifactregistry.googleapis.com run.googleapis.com
 ```
+3. **Create an Artifact Registry repository:**
+   - Open **Artifact Registry** in the Cloud Console and click **Create Repository**.
+   - Configure these settings and leave everything else as default:
+     - **Name:** Enter a short repository name (for example, `apps`).
+     - **Format:** Select **Docker**.
+     - **Mode:** Select **Standard**.
+     - **Location type / Region:** Select a **Region** close to you or your users (for example, `europe-west1`).
+     - **Encryption:** Select **Google-managed encryption key**.
+     - **Vulnerability scanning:** Select **Disabled** to avoid extra costs.
+4. **Optional (for AI Studio / Gemini agent API keys):** If this project will use Gemini API keys in Google AI Studio, also enable the Generative Language API:
+```powershell
+# Enable the Gemini / Generative Language API for Google AI Studio API keys
+gcloud services enable generativelanguage.googleapis.com --project=<PROJECT_ID>
+```
+   - Then create an API key in [Google AI Studio](https://aistudio.google.com/apikey) linked to `<PROJECT_ID>`, store it in your local `.env` for local runs, and configure it in Cloud Run **Variables & Secrets** (or Secret Manager) for live deployment.
 
 ### 5.4 Authenticate Docker with Artifact Registry
 Run this command in the VS Code terminal so Docker can push images to your Artifact Registry region:
