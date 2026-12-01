@@ -136,6 +136,7 @@ gcp-hello-world/
 |-- tests/
 |   `-- test_logic.py               # Unit tests for greeting logic
 |-- .dockerignore
+|-- .env.example
 |-- .gitignore
 |-- .pre-commit-config.yaml
 |-- .python-version

@@ -1,6 +1,6 @@
 # Master Python Project Runbook (Windows + uv + VS Code + GitHub)
 
-This runbook is a preflight checklist and step-by-step guide for Python projects. It covers first-time machine setup, new projects, existing projects, daily work, Docker, and releases.
+This runbook is a preflight checklist and step-by-step guide for Python projects. It covers first-time machine setup, new projects, existing projects, daily work, releases, Docker, and Google Cloud Run deployment.
 
 ---
 
@@ -34,9 +34,15 @@ flowchart TD
     P3Fix --> Q5
     Q5 -- "Yes" --> P3Merge["Merge PR to main & sync locally"]
 
-    P3Merge --> Q6{"Ready for Docker\nor a release?"}
-    Q6 -- "Yes" --> P4["Phase 4: Docker & Publish Release"]
-    Q6 -- "No" --> P3
+    P3Merge --> Q6{"Ready to publish\na release?"}
+    Q6 -- "Yes" --> P3Rel["3.5 Publish Release on GitHub"]
+    Q6 -- "No" --> Q7{"Ready to containerize\nwith Docker?"}
+    P3Rel --> Q7
+    Q7 -- "Yes" --> P4["Phase 4: Containerize with Docker"]
+    Q7 -- "No" --> P3
+    P4 --> Q8{"Ready to deploy\nto Google Cloud Run?"}
+    Q8 -- "Yes" --> P5["Phase 5: Deploy to Google Cloud Run"]
+    Q8 -- "No" --> P3
 ```
 
 ---
@@ -245,12 +251,7 @@ select = ["E", "F", "I", "UP", "B"]
 ```
 
 ### 1A.5 Create a Starter Test (`tests/test_main.py`)
-CI runs `pytest`, and `pytest` fails with exit code 5 if zero tests exist. Always include at least one test. Do not put `__init__.py` inside `tests/`.
-```powershell
-# Create the tests directory
-New-Item -ItemType Directory -Force -Path tests
-```
-Create `tests/test_main.py`:
+CI runs `pytest`, and `pytest` fails with exit code 5 if zero tests exist. Always include at least one test. Do not put `__init__.py` inside `tests/`. Create `tests/test_main.py`:
 ```python
 from my_project.main import add
 
@@ -261,23 +262,22 @@ def test_add() -> None:
 ```
 
 ### 1A.6 Create `.env.example` and Update `.gitignore`
-Create `.env.example` (no `.txt` extension) as a safe template:
+`.env` is gitignored so secrets and local overrides are never pushed to GitHub. Instead, create `.env.example` as a committed template showing the environment variables the app supports:
 ```env
-# Example environment variables (copy this file to .env and fill in real values)
+# Safe template of supported environment variables (copy to .env for local overrides or secrets)
 LOG_LEVEL=INFO
 API_KEY=your_api_key_here
 ```
-Copy `.env.example` to `.env` for local runs (`Copy-Item .env.example .env`) and run with `uv run --env-file .env my-project`. Append these lines to `.gitignore`:
+Copy `.env.example` to `.env` (`Copy-Item .env.example .env`) only if you need local overrides or secrets (`.env` is optional when your code provides defaults), and run with `uv run --env-file .env my-project`. Append these lines to `.gitignore`:
 ```gitignore
 # Local secrets
 .env
-
-# Local runtime logs
-logs/
-*.log
 ```
+> **Note:** Double-check `.gitignore` for any other files or folders your project creates (such as local log files like `logs/` or `*.log`, generated data, or temporary outputs) so they are not committed to Git.
 
 ### 1A.7 Configure `pre-commit` (`.pre-commit-config.yaml`)
+> `pre-commit` runs Ruff and `pytest` automatically on your machine before every `git commit`. This catches lint, formatting, and test errors in seconds before you push code to GitHub. (For unfinished work-in-progress commits, [Phase 3](#32-write-code-and-commit-normal-vs-work-in-progress) shows how to bypass this hook.)
+
 Create `.pre-commit-config.yaml` in the project root:
 ```yaml
 repos:
@@ -314,6 +314,12 @@ uv run pre-commit install
 ```
 
 ### 1A.8 Create `.github/` Workflows and Templates
+> These files automate Pull Request checks, release notes, and PR documentation on GitHub. `ci.yml` tests every Pull Request in a clean GitHub environment, `release-drafter` updates draft release notes when you merge to `main`, and `pull_request_template.md` adds a standard summary and decision log to each PR.
+>
+> **Why `runs-on: ubuntu-latest`?** GitHub Actions requires `runs-on` on every job because there is no default operating system. `ubuntu-latest` is the standard choice because Linux virtual machines start fastest and consume the fewest **Actions minutes**.
+>
+> **What are Actions minutes?** GitHub tracks the compute time your workflows use on GitHub-hosted servers as **Actions minutes**. Standard runners are free and unlimited on public repositories, while private repositories get a monthly free allowance—Linux runners consume **1×** minutes per minute of runtime, whereas Windows (`2×`) and macOS (`10×`) cost more.
+
 ```powershell
 # Create the GitHub workflows directory
 New-Item -ItemType Directory -Force -Path .github/workflows
@@ -462,7 +468,8 @@ uv sync
 # Install the pre-commit hook for this clone (safe to re-run)
 uv run pre-commit install
 ```
-2. **Check `.vscode/settings.json`:** Confirm it does not hardcode `.venv/bin/python`. Remove `python.defaultInterpreterPath` if present, then run **Developer: Reload Window** (`Ctrl+Shift+P`) in VS Code.
+2. **Check `.vscode/settings.json`:** Confirm `python.defaultInterpreterPath` is not hardcoded (for example, to `.venv/bin/python`). If it is present, remove that line and run **Developer: Reload Window** (`Ctrl+Shift+P`) in VS Code.
+   - *Why:* `.venv/bin/python` is a Linux/macOS path that does not exist on Windows (Windows creates `.venv\Scripts\python.exe`). Hardcoding it causes the VS Code Ruff extension to fail with an `ENOENT` error on startup and fall back to its bundled binary instead of your project's `.venv`. Removing it lets VS Code auto-detect `.venv` on all operating systems.
 3. **Preview and clean up any legacy lint or formatting issues** (recommended in a dedicated PR before enabling required CI checks):
 ```powershell
 # Preview lint and formatting changes without editing files
@@ -512,15 +519,15 @@ git branch -M main
 git push -u origin main
 ```
 3. **Configure GitHub Repository Settings:**
-   - **General → Pull Requests:** Check **Automatically delete head branches**.
-   - **Issues → Labels:** Keep `enhancement`, `bug`, `dependencies`; rename `documentation` to `docs`; create `breaking` (red) and `chore` (gray).
+   - **General → Pull Requests:** Check **Automatically delete head branches** — Deletes merged feature branches on GitHub automatically so stale branches do not accumulate.
+   - **Issues → Labels:** Keep `enhancement`, `bug`, `dependencies`; rename `documentation` to `docs`; create `breaking` (red) and `chore` (gray) — Matches the label names in `.github/release-drafter.yml` so Release Drafter groups PRs and calculates `MAJOR.MINOR.PATCH` version bumps correctly.
    - **Rules → Rulesets → New branch ruleset:** Target **Default branch (`main`)**, set **Enforcement status** to **Active**, and enable:
-     - **Restrict deletions**
-     - **Require a pull request before merging** *(keep Required approvals = `0`)*
-     - **Block force pushes**
-     - **Require status checks to pass before merging** → add **`test-and-lint`**
+     - **Restrict deletions** — Prevents accidental deletion of the `main` branch.
+     - **Require a pull request before merging** *(keep Required approvals = `0`)* — Routes all changes through PRs (which triggers `ci.yml` and `release-drafter.yml`) without requiring a second reviewer on solo projects.
+     - **Block force pushes** — Protects `main` from history rewrites (`git push --force`).
+     - **Require status checks to pass before merging** → add **`test-and-lint`** — Blocks the **Merge pull request** button until `ci.yml` passes (without this, failed CI checks are only informational and still allow merging).
        - *Note:* GitHub only auto-suggests checks that ran within the last 7 days. If `test-and-lint` does not appear in the dropdown, type `test-and-lint` manually and add it.
-       - *Note:* Leave **Require branches to be up to date before merging** and **Do not require status checks on creation** unchecked for solo workflows.
+       - *Note:* Leave **Require branches to be up to date before merging** unchecked (avoiding extra CI re-runs when `main` moves on solo work) and leave **Do not require status checks on creation** unchecked (`main` already exists).
 
 ---
 
@@ -529,12 +536,12 @@ git push -u origin main
 *From this point on, `main` is protected. All changes happen on feature or fix branches.*
 
 ### How Quality Checks Work Together (Automatic, Hook, Manual, and CI)
-| Stage | Tool | Mode | What It Catches |
+| Stage | Tool | Mode | What It Checks and Commands |
 | :--- | :--- | :--- | :--- |
-| **On file save** | VS Code + Ruff extension | **Automatic** | Formats the open Python file and sorts imports immediately. |
-| **On `git commit`** | `pre-commit` (`.pre-commit-config.yaml`) | **Automatic** *(bypassable)* | Runs `ruff check .`, `ruff format --check .`, and `pytest` across all files (including `.md` code blocks and unfixable lint errors) in milliseconds. |
-| **Manual check** | PowerShell + `uv` | **Manual** | Preview changes (`--diff`), apply safe fixes (`--fix`), or run `uv run pre-commit run --all-files`. |
-| **On PR to `main`** | GitHub Actions (`ci.yml`) | **Automatic** *(required gate)* | Runs `uv sync --frozen`, `ruff check .`, `ruff format --check .`, and `pytest` on a clean Linux runner. Blocks merge if red. |
+| **On file save** | VS Code + Ruff extension | **Automatic** | Formats and sorts imports in **only the active Python file you save** (does not check the rest of the repo). |
+| **On `git commit`** | `pre-commit` (`.pre-commit-config.yaml`) | **Automatic** *(bypassable)* | Runs `uv run ruff check .`, `uv run ruff format --check .`, and `uv run pytest` across the whole repo (including `.md` Python blocks and non-auto-fixable lint errors). |
+| **Manual check** | PowerShell + `uv` | **Manual** | First preview all checks without editing files (`uv run ruff check --diff .`, `uv run ruff format --check --diff .`, `uv run pytest`, or `uv run pre-commit run --all-files`), then fix any issues with `uv run ruff check --fix .` and `uv run ruff format .`. |
+| **On PR to `main`** | GitHub Actions (`ci.yml`) | **Automatic** *(required gate)* | Runs `uv sync --frozen`, `uv run ruff check . && uv run ruff format --check .`, and `uv run pytest` on a clean GitHub runner. Blocks merge if red. |
 | **On merge to `main`** | GitHub Actions (`release-drafter.yml`) | **Automatic** | Updates the Draft Release notes and next version tag on GitHub. |
 
 ### 3.1 Create a Branch and Add Dependencies
@@ -581,14 +588,31 @@ On GitHub:
 git switch main ; git pull ; git cleanup
 ```
 
+### 3.5 Publish a Release (Draft vs. Published)
+- **Drafts stay private until published:** Release Drafter updates a single **Draft** release after every merge to `main` and never publishes it automatically.
+- **Publish all release levels:** Publish `MAJOR`, `MINOR`, and `PATCH` releases when ready for a milestone or urgent fix.
+- **How to publish:**
+  1. Go to **Releases** on the right side of your GitHub repository page.
+  2. Click **Edit** (pencil icon) on the **Draft** release.
+  3. Review the version tag and release notes.
+  4. Leave **Set as a pre-release** unchecked (`v0.x.y` already signals early-stage development).
+  5. Click **Publish release** (instead of *Save draft*).
+
 ---
 
-## Phase 4: Docker & Publish Release
+## Phase 4: Containerize with Docker
 
-### 4.1 Add Docker Support (via Branch + PR)
+### 4.1 Prerequisite: Install Docker
+Before building or testing containers locally, your computer must have **Docker Desktop** (or Docker Engine) installed and running:
+```powershell
+# Verify Docker is installed and the Docker daemon is running
+docker --version
+```
+
+### 4.2 Add Docker Support (via Branch + PR)
 Once your app structure and `uv.lock` are stable, add `.dockerignore` and `Dockerfile` on a branch (`git checkout -b chore/add-docker`):
 
-1. **`.dockerignore`** (keeps the Docker build context small and excludes secrets, logs, and local caches):
+1. **`.dockerignore`** (keeps the Docker build context small and excludes secrets and local caches):
 ```dockerignore
 .git
 .github
@@ -597,12 +621,11 @@ Once your app structure and `uv.lock` are stable, add `.dockerignore` and `Docke
 .env
 __pycache__
 *.pyc
-logs/
-*.log
 tests/
 .pytest_cache
 .ruff_cache
 ```
+> **Note:** Double-check `.dockerignore` for any other project-specific files or folders (such as local log files like `logs/` or `*.log`, sample data, or docs) so they are not copied into the Docker image.
 
 2. **`Dockerfile`** (non-root multi-stage build using `uv.lock`):
 ```dockerfile
@@ -630,12 +653,83 @@ ENV PATH="/app/.venv/bin:$PATH"
 CMD ["python", "-m", "my_project.main"]
 ```
 
-### 4.2 Publish a Release (Draft vs. Published)
-- **Drafts stay private until published:** Release Drafter updates a single **Draft** release after every merge to `main` and never publishes it automatically.
-- **Publish all release levels:** Publish `MAJOR`, `MINOR`, and `PATCH` releases when ready for a milestone or urgent fix.
-- **How to publish:**
-  1. Go to **Releases** on the right side of your GitHub repository page.
-  2. Click **Edit** (pencil icon) on the **Draft** release.
-  3. Review the version tag and release notes.
-  4. Leave **Set as a pre-release** unchecked (`v0.x.y` already signals early-stage development).
-  5. Click **Publish release** (instead of *Save draft*).
+3. **Build and test the container locally:**
+```powershell
+# Build the Docker image from the Dockerfile in the current directory
+docker build -t my-project .
+
+# Run the container locally and remove it automatically when stopped
+docker run --rm -p 8080:8080 my-project
+```
+
+---
+
+## Phase 5: Deploy to Google Cloud Run
+
+*Run this phase after [Phase 4](#phase-4-containerize-with-docker) once your Docker image builds and runs locally.*
+
+### 5.1 Prerequisite: Install and Sign In to Google Cloud CLI
+Run this one-time setup on your Windows computer:
+1. Download and run the official Windows installer from the [Google Cloud CLI installation page](https://cloud.google.com/sdk/docs/install#windows).
+2. Restart VS Code so `gcloud` loads into `PATH`.
+3. Verify the installation and sign in from the VS Code terminal:
+```powershell
+# Confirm gcloud is installed and available on PATH
+gcloud --version
+
+# Sign in to your Google account in the browser
+gcloud auth login
+```
+
+### 5.2 Create a Google Cloud Project and Link Billing
+1. Open the [Google Cloud Console](https://console.cloud.google.com/) in your browser.
+2. Click the project dropdown at the top, select **New Project**, enter a project name, note the **Project ID**, and click **Create**.
+3. Open **Billing** in the Cloud Console and link an active billing account to the new project.
+   - *Note:* Artifact Registry and Cloud Run require an active billing account even when usage stays within the free tier.
+
+### 5.3 Enable APIs and Create an Artifact Registry Repository
+1. In the Cloud Console top search bar, open **Artifact Registry**, click **Enable**, and wait for the API to activate.
+2. Click **Create Repository** and configure it:
+   - **Name:** Enter a short repository name (for example, `apps`).
+   - **Format:** Select **Docker**.
+   - **Location type / Region:** Select a **Region** close to you or your users (for example, `europe-west2` or `us-central1`).
+3. Search for **Cloud Run** in the top search bar and click **Enable** (or enable both APIs from the VS Code terminal):
+```powershell
+# Set your active Google Cloud project in gcloud
+gcloud config set project <PROJECT_ID>
+
+# Enable both Artifact Registry and Cloud Run APIs
+gcloud services enable artifactregistry.googleapis.com run.googleapis.com
+```
+
+### 5.4 Authenticate Docker with Artifact Registry
+Run this command in the VS Code terminal so Docker can push images to your Artifact Registry region:
+```powershell
+# Grant Docker permission to push images to your Artifact Registry region
+gcloud auth configure-docker <REGION>-docker.pkg.dev
+```
+
+### 5.5 Tag and Push the Docker Image
+Tag your local Docker image with the full Artifact Registry path (`<REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/<IMAGE_NAME>:<TAG>`) and push it:
+```powershell
+# Tag the local image with the full Artifact Registry path and version tag
+docker tag my-project:latest <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:v0.1.0
+
+# Push the tagged image to Artifact Registry
+docker push <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:v0.1.0
+```
+> **Why use a version tag like `v0.1.0`?** Tagging each push with a version instead of only `:latest` makes it clear which release is running in Cloud Run and simplifies rollbacks.
+
+### 5.6 Deploy to Cloud Run
+Deploy the pushed image from Artifact Registry to Cloud Run:
+```powershell
+# Deploy the container image to Cloud Run with public unauthenticated access
+gcloud run deploy <SERVICE_NAME> --image <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:v0.1.0 --region <REGION> --allow-unauthenticated
+```
+- **Public vs. private access:** Use `--allow-unauthenticated` for public web apps and demos so anyone with the URL can open it. Use `--no-allow-unauthenticated` if only authenticated IAM users should access the service.
+- **Environment variables and secrets:** Because `.env` is excluded from the Docker image, pass runtime settings (such as `LOG_LEVEL=INFO`) using `--set-env-vars LOG_LEVEL=INFO` or configure them in **Cloud Console → Cloud Run → Variables & Secrets**.
+
+### 5.7 Verify and Share
+1. Copy the **Service URL** printed by `gcloud run deploy` and open it in your browser (for example, test `/` and `/ui`).
+2. Open **Cloud Console → Cloud Run → your service → Logs** to confirm your `python-json-logger` JSON entries appear with the expected `severity` badges.
+3. Share the Service URL with colleagues.
