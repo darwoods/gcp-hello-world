@@ -41,8 +41,10 @@ flowchart TD
     Q7 -- "Yes" --> P4["Phase 4: Containerize with Docker"]
     Q7 -- "No" --> P3
     P4 --> Q8{"Ready to deploy\nto Google Cloud Run?"}
-    Q8 -- "Yes" --> P5["Phase 5: Deploy to Google Cloud Run"]
+    Q8 -- "Yes" --> Q9{"First deployment\nto Cloud Run?"}
     Q8 -- "No" --> P3
+    Q9 -- "Yes" --> P5A["Phase 5A: First Manual Deploy"]
+    Q9 -- "No" --> P5B["Phase 5B: Automated GitHub Actions CD"]
 ```
 
 ---
@@ -214,33 +216,41 @@ def setup_logging() -> None:
 >
 > **Larger multi-service systems:** For large microservice architectures that need automatic per-request context binding (`request_id`, `user_id`), consider `structlog` instead.
 
-3. Create `src/my_project/main.py` as your entry point (and use `logging.getLogger(__name__)` inside modules):
+3. Create `src/my_project/main.py` as your web app entry point (using FastAPI + Uvicorn):
+```powershell
+# Install FastAPI and Uvicorn as runtime dependencies
+uv add fastapi uvicorn
+```
 ```python
 import logging
 
+from fastapi import FastAPI
+
 from my_project.logging_config import setup_logging
 
+setup_logging()
+logger = logging.getLogger(__name__)
 
-def add(a: int, b: int) -> int:
-    return a + b
-
-
-def main() -> None:
-    setup_logging()
-    logger = logging.getLogger(__name__)
-    logger.info("Application started.")
+app = FastAPI(title="My Project")
+logger.info("Application initialized.")
 
 
-if __name__ == "__main__":
-    main()
+def get_status() -> dict[str, str]:
+    return {"status": "running"}
+
+
+@app.get("/")
+async def root() -> dict[str, str]:
+    return get_status()
 ```
+```powershell
+# Run the web app locally with auto-reload on port 8080
+uv run uvicorn my_project.main:app --reload --port 8080
+```
+> **Building a CLI app instead?** Skip `uv add fastapi uvicorn`, replace `app = FastAPI(...)` with a `def main() -> None:` function and `if __name__ == "__main__": main()`, and run it with `uv run python -m my_project.main`.
 
-4. Add the script entry point and Ruff rules to `pyproject.toml`:
+4. Update `pyproject.toml` with Ruff rules:
 ```toml
-# Expose 'my-project' as a CLI command via uv run
-[project.scripts]
-my-project = "my_project.main:main"
-
 # Set maximum line length for Ruff formatting and linting
 [tool.ruff]
 line-length = 100
@@ -249,16 +259,23 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 ```
+> **Why configure Ruff in `pyproject.toml`?** Putting `[tool.ruff]` here ensures VS Code, `pre-commit`, and GitHub Actions CI all enforce the exact same rules (`line-length = 100` and lint checks):
+> - `E` (pycodestyle): Style and spacing errors.
+> - `F` (Pyflakes): Unused imports, unused variables, and undefined names.
+> - `I` (isort): Import grouping and alphabetical sorting.
+> - `UP` (pyupgrade): Modernizes syntax for your target Python version (for example, `datetime.UTC`).
+> - `B` (flake8-bugbear): Catches common Python bugs and anti-patterns.
+>
+> **Building a CLI app instead?** Also add `[project.scripts]` (`my-project = "my_project.main:main"`) so you can run `uv run my-project` directly from the terminal.
 
 ### 1A.5 Create a Starter Test (`tests/test_main.py`)
 CI runs `pytest`, and `pytest` fails with exit code 5 if zero tests exist. Always include at least one test. Do not put `__init__.py` inside `tests/`. Create `tests/test_main.py`:
 ```python
-from my_project.main import add
+from my_project.main import get_status
 
 
-def test_add() -> None:
-    assert add(2, 3) == 5
-    assert add(-1, 1) == 0
+def test_get_status() -> None:
+    assert get_status() == {"status": "running"}
 ```
 
 ### 1A.6 Create `.env.example` and Update `.gitignore`
@@ -641,55 +658,87 @@ docs/
 ```
 > **Note:** Double-check `.dockerignore` for any other project-specific files or folders (such as local log files like `logs/` or `*.log`, sample data, or docs) so they are not copied into the Docker image.
 
-2. **`Dockerfile`** (non-root multi-stage build using `uv.lock`):
+2. **`Dockerfile`** (non-root multi-stage build using `uv.lock` and a pinned `uv` version):
 ```dockerfile
-# Stage 1: Build dependencies in an isolated layer
+# Stage 1: Builder image (isolates uv and build steps from the final runtime image)
+# Use -slim instead of full python:3.12 to avoid ~1 GB of unused Debian build
+# tools while keeping glibc compatibility
 FROM python:3.12-slim AS builder
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
+# Pin uv to match your local uv version (check with 'uv --version') for reproducible builds
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /bin/
+
+# Set the working directory inside the container
 WORKDIR /app
 
+# Copy dependency manifests first so Docker caches the dependency layer
+# unless pyproject.toml or uv.lock changes
 COPY pyproject.toml uv.lock ./
+
+# Install locked runtime dependencies only (--frozen enforces uv.lock;
+# --no-dev excludes test/lint tools; --no-install-project skips your app for now)
 RUN uv sync --frozen --no-install-project --no-dev
 
+# Copy the remaining project files (filtered by .dockerignore)
 COPY . .
+
+# Install your local application package into /app/.venv
 RUN uv sync --frozen --no-dev
 
-# Stage 2: Minimal non-root production runtime image
+# Stage 2: Minimal non-root production runtime image (no uv binaries or build cache)
 FROM python:3.12-slim
+
+# Create a non-root user so the app never runs with root privileges in production
 RUN useradd --create-home appuser
+
+# Set the runtime working directory
 WORKDIR /app
 
+# Copy only the built virtual environment and application source from Stage 1
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/src /app/src
 
+# Switch to the non-root user before starting the application
 USER appuser
-ENV PATH="/app/.venv/bin:$PATH"
-CMD ["python", "-m", "my_project.main"]
-```
 
-3. **Build and test the container locally:**
+# Put the virtual environment's python and uvicorn executables on PATH
+ENV PATH="/app/.venv/bin:$PATH"
+
+# Run the web app with Uvicorn (works identically in local Docker and Google Cloud Run):
+# - sh -c: runs a shell so ${PORT:-8080} expands (exec form alone does not expand env vars)
+# - --host 0.0.0.0: listens on all container interfaces so external/Cloud Run traffic can connect
+# - --port ${PORT:-8080}: uses Cloud Run's injected $PORT, defaulting to 8080 locally
+CMD ["sh", "-c", "uvicorn my_project.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+```
+> **Building a Docker image for a CLI app instead?** Replace the `CMD` line above with `CMD ["python", "-m", "my_project.main"]` (no shell or port binding needed).
+
+3. **Build and test the container locally** (same image you will push to Cloud Run):
 ```powershell
 # Build the Docker image from the Dockerfile in the current directory
+# Commonly my-project is the name of the github project repo for consistency
 docker build -t my-project .
 
-# Run the container locally and remove it automatically when stopped
+# Map local port 8080 to container port 8080 and remove the container when stopped
 docker run --rm -p 8080:8080 my-project
 ```
+> **Building a Docker image for a CLI app instead?** Omit `-p 8080:8080` and run `docker run --rm my-project` (and skip [Phase 5A/5B](#phase-5a-first-deployment-to-google-cloud-run-manual-via-gcloud) since CLI tools are not hosted on Cloud Run).
 
 ---
 
-## Phase 5: Deploy to Google Cloud Run
+## Phase 5A: First Deployment to Google Cloud Run (Manual via `gcloud`)
 
-*Run this phase after [Phase 4](#phase-4-containerize-with-docker) once your Docker image builds and runs locally.*
+*Run this phase once for your first deployment after [Phase 4](#phase-4-containerize-with-docker). For automated deployments on future updates, continue to [Phase 5B](#phase-5b-subsequent-deployments-automated-via-github-actions-cd).*
 
-### 5.1 Prerequisite: Install and Sign In to Google Cloud CLI
+### 5A.1 Prerequisite: Install and Sign In to Google Cloud CLI
+Google Cloud CLI (`gcloud`) lets you manage Google Cloud resources and deploy containers directly from the VS Code terminal; we use it instead of browser-based Cloud Shell (which lacks your local files) or GitHub Actions CD (which requires extra OIDC/service-account setup before your first deploy).
+
 Run this one-time setup on your Windows computer:
 1. Download and run the official Windows installer from the [Google Cloud CLI Windows installation guide](https://docs.cloud.google.com/sdk/docs/install-sdk?hl=en#windows).
 2. Complete the **`gcloud init` installer prompt** (before restarting VS Code):
    - At the end of installation, the wizard asks to **Start Google Cloud SDK Shell** and **Run `gcloud init`**. Leave both checked and click **Finish**.
    - A shell window opens and runs `gcloud init`. When prompted *"Would you like to sign in (Y/n)?"*, enter `Y` and sign in with your Google account in the browser.
-   - After sign-in, select an existing cloud project from the numbered list (or choose the option to create a new project). If you prefer to create a new project and link Billing in the browser first, you can select any existing project now and switch to the new project in [Section 5.2](#52-create-or-select-a-google-cloud-project-and-link-billing).
-   - If asked *"Do you want to configure a default Compute Region and Zone? (Y/n)"*, enter `n` (or select your preferred region). Cloud Run deployment specifies `--region` explicitly in [Section 5.6](#56-deploy-to-cloud-run). Alternatively, set a default Cloud Run region from any terminal (`europe-west1` in Belgium is a Tier 1 lowest-cost region with low latency to Dublin):
+   - After sign-in, select an existing cloud project from the numbered list (or choose the option to create a new project). If you prefer to create a new project and link Billing in the browser first, you can select any existing project now and switch to the new project in [Section 5A.2](#5a2-create-or-select-a-google-cloud-project-and-link-billing).
+   - If asked *"Do you want to configure a default Compute Region and Zone? (Y/n)"*, enter `n` (or select your preferred region). Cloud Run deployment specifies `--region` explicitly in [Section 5A.6](#5a6-deploy-to-cloud-run). Alternatively, set a default Cloud Run region from any terminal (`europe-west1` in Belgium is a Tier 1 lowest-cost region with low latency to Dublin):
 ```powershell
 # Set the default Cloud Run region (europe-west1 = Belgium, Tier 1 pricing, low latency to Dublin)
 gcloud config set run/region europe-west1
@@ -704,13 +753,17 @@ gcloud --version
 gcloud auth list
 ```
 
-### 5.2 Create (or Select) a Google Cloud Project and Link Billing
-1. If you already created or selected your target project during `gcloud init` in [Section 5.1](#51-prerequisite-install-and-sign-in-to-google-cloud-cli), skip to step 3.
+### 5A.2 Create (or Select) a Google Cloud Project and Link Billing
+A Google Cloud project isolates your app's APIs, permissions, and billing from other apps; we create a dedicated project rather than reusing an existing one so unrelated apps do not share permissions, quotas, or costs.
+
+1. If you already created or selected your target project during `gcloud init` in [Section 5A.1](#5a1-prerequisite-install-and-sign-in-to-google-cloud-cli), skip to step 3.
 2. Otherwise, open the [Google Cloud Console](https://console.cloud.google.com/), click the project dropdown at the top, select **New Project**, enter a project name, note the **Project ID**, and click **Create**.
 3. Open **Billing** in the Cloud Console and link an active billing account to your project.
    - *Note:* Artifact Registry and Cloud Run require an active billing account even when usage stays within the free tier.
 
-### 5.3 Enable APIs and Create an Artifact Registry Repository
+### 5A.3 Enable APIs and Create an Artifact Registry Repository
+Artifact Registry stores your private Docker images and the Cloud Run API runs them on managed serverless infrastructure; we use them instead of deploying straight from source with `gcloud run deploy --source .`, because `--source .` hides the build in Cloud Build and skips testing the exact image locally first.
+
 1. **Set your active Google Cloud project** in the VS Code terminal so all later `gcloud` commands target the right project:
 ```powershell
 # Set your active Google Cloud project in gcloud
@@ -741,14 +794,18 @@ gcloud services enable generativelanguage.googleapis.com --project=<PROJECT_ID>
 ```
    - Then create an API key in [Google AI Studio](https://aistudio.google.com/apikey) linked to `<PROJECT_ID>`, store it in your local `.env` for local runs, and configure it in Cloud Run **Variables & Secrets** (or Secret Manager) for live deployment.
 
-### 5.4 Authenticate Docker with Artifact Registry
+### 5A.4 Authenticate Docker with Artifact Registry
+Configuring Docker authentication lets your local Docker client push images securely to Google Cloud Artifact Registry using your `gcloud` credentials; we use this instead of a static service-account JSON key because JSON keys must be stored and rotated safely, whereas `gcloud` uses short-lived tokens.
+
 Run this command in the VS Code terminal so Docker can push images to your Artifact Registry region:
 ```powershell
 # Grant Docker permission to push images to your Artifact Registry region
 gcloud auth configure-docker <REGION>-docker.pkg.dev
 ```
 
-### 5.5 Tag and Push the Docker Image
+### 5A.5 Tag and Push the Docker Image
+Tagging links your local Docker image to a specific Artifact Registry path and version so Cloud Run knows where to pull it from; we tag and push locally instead of building remotely in Cloud Build so we deploy the exact image we already verified with `docker run`.
+
 Tag your local Docker image with the full Artifact Registry path (`<REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/<IMAGE_NAME>:<TAG>`) and push it:
 ```powershell
 # Tag the local image with the full Artifact Registry path and version tag
@@ -759,7 +816,9 @@ docker push <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:v0.1.0
 ```
 > **Why use a version tag like `v0.1.0`?** Tagging each push with a version instead of only `:latest` makes it clear which release is running in Cloud Run and simplifies rollbacks.
 
-### 5.6 Deploy to Cloud Run
+### 5A.6 Deploy to Cloud Run
+Deploying creates or updates a live, HTTPS-enabled Cloud Run service from your pushed image and scales containers automatically to match traffic; we use `gcloud run deploy` instead of clicking through the Cloud Console UI (slower to repeat) or GitHub Actions CD (better added after your first manual deploy succeeds).
+
 Deploy the pushed image from Artifact Registry to Cloud Run:
 ```powershell
 # Deploy the container image to Cloud Run with public unauthenticated access
@@ -768,7 +827,78 @@ gcloud run deploy <SERVICE_NAME> --image <REGION>-docker.pkg.dev/<PROJECT_ID>/<R
 - **Public vs. private access:** Use `--allow-unauthenticated` for public web apps and demos so anyone with the URL can open it. Use `--no-allow-unauthenticated` if only authenticated IAM users should access the service.
 - **Environment variables and secrets:** Because `.env` is excluded from the Docker image, pass runtime settings (such as `LOG_LEVEL=INFO`) using `--set-env-vars LOG_LEVEL=INFO` or configure them in **Cloud Console → Cloud Run → Variables & Secrets**.
 
-### 5.7 Verify and Share
+### 5A.7 Verify and Share
+Verifying the live URL and Cloud Logging confirms that your container starts, serves HTTP requests, and emits structured JSON logs before you share it; we check Logs in the Cloud Console instead of `gcloud run services logs read` in the terminal because the Console provides `severity` filters and cleaner traceback inspection.
+
 1. Copy the **Service URL** printed by `gcloud run deploy` and open it in your browser (for example, test `/` and `/ui`).
 2. Open **Cloud Console → Cloud Run → your service → Logs** to confirm your `python-json-logger` JSON entries appear with the expected `severity` badges.
 3. Share the Service URL with colleagues.
+
+---
+
+## Phase 5B: Subsequent Deployments (Automated via GitHub Actions CD)
+
+*Set up this phase after your first manual deployment in [Phase 5A](#phase-5a-first-deployment-to-google-cloud-run-manual-via-gcloud) succeeds.*
+
+### 5B.1 Configure Keyless Authentication (Workload Identity Federation)
+Workload Identity Federation lets GitHub Actions deploy to Google Cloud using short-lived OIDC tokens; we use this instead of a static service-account JSON key so no long-lived secret is ever stored in GitHub.
+
+1. In Google Cloud IAM, create a **Service Account** (for example, `github-deployer`) and grant it these roles on `<PROJECT_ID>`:
+   - **Artifact Registry Writer** (`roles/artifactregistry.writer`) — Allows pushing Docker images.
+   - **Cloud Run Developer** (`roles/run.developer`) — Allows deploying revisions to Cloud Run.
+   - **Service Account User** (`roles/iam.serviceAccountUser`) — Allows attaching the runtime service account to Cloud Run.
+2. In **IAM & Admin → Workload Identity Federation**, create a **Workload Identity Pool** and an **OIDC Provider** for GitHub (`https://token.actions.githubusercontent.com`), restricted to your repository (`<your-username>/my-project`), and allow that pool to impersonate `github-deployer`.
+3. Add two **Repository Variables** (not Secrets—neither value is private) in GitHub (**Settings → Secrets and variables → Actions → Variables**):
+   - `GCP_WORKLOAD_IDENTITY_PROVIDER` — Full provider resource name (`projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL>/providers/<PROVIDER>`).
+   - `GCP_SERVICE_ACCOUNT` — Email of the deployer service account (`github-deployer@<PROJECT_ID>.iam.gserviceaccount.com`).
+
+### 5B.2 Add `.github/workflows/deploy.yml` (via Branch + PR)
+Automating deployments on merge to `main` ensures every reviewed, CI-passing PR ships consistently; we trigger on `push` to `main` (or `release: types: [published]`) instead of manual `gcloud` commands so you never deploy unreviewed local code.
+
+Create `.github/workflows/deploy.yml` on a feature branch (`git checkout -b chore/add-cd`):
+```yaml
+name: Deploy to Cloud Run
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  # Required for Workload Identity Federation (OIDC) tokens
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Authenticate to Google Cloud using short-lived OIDC tokens
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      # Configure Docker to push to your Artifact Registry region
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker <REGION>-docker.pkg.dev --quiet
+
+      # Build and push the image tagged with the Git commit SHA
+      - name: Build and push image
+        run: |
+          docker build -t <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:${{ github.sha }} .
+          docker push <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:${{ github.sha }}
+
+      # Deploy the newly pushed image revision to Cloud Run
+      - uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: <SERVICE_NAME>
+          region: <REGION>
+          image: <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:${{ github.sha }}
+```
+
+### 5B.3 Alternative: Manual Redeploy Before CD Is Configured
+If you need to push an urgent update before setting up `deploy.yml`, repeat the build, tag (with a new version such as `v0.1.1`), push, and deploy commands from [Sections 4.2](#42-add-docker-support-via-branch--pr) and [5A.5–5A.7](#5a5-tag-and-push-the-docker-image).
