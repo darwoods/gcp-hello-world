@@ -712,16 +712,34 @@ CMD ["sh", "-c", "uvicorn my_project.main:app --host 0.0.0.0 --port ${PORT:-8080
 ```
 > **Building a Docker image for a CLI app instead?** Replace the `CMD` line above with `CMD ["python", "-m", "my_project.main"]` (no shell or port binding needed).
 
-3. **Build and test the container locally** (same image you will push to Cloud Run):
+3. **Build and verify the Docker image** (same image you will push to Cloud Run). On Windows, Docker Desktop stores images inside its own internal WSL 2 virtual disk (managed via `docker images`, not File Explorer):
 ```powershell
-# Build the Docker image from the Dockerfile in the current directory
-# Commonly my-project is the name of the github project repo for consistency
+# Build the Docker image from the Dockerfile in the current directory.
+# Commonly my-project is the name of the GitHub project repo for consistency.
 docker build -t my-project .
 
-# Map local port 8080 to container port 8080 and remove the container when stopped
+# Above we did not specify a build version for the image. This is standard practice.
+# Instead the tag defaults to 'latest'. Confirm this by listing the local image.
+docker images my-project
+```
+
+### 4.3 Local Container Smoke Test
+`docker build` only builds the image; it does not run your app. Run the container locally to test the full packaged environment (Linux, `appuser` permissions, `.venv`, Uvicorn, and endpoints) before pushing to Google Cloud:
+```powershell
+# Map local port 8080 to container port 8080 and remove the container automatically when stopped
 docker run --rm -p 8080:8080 my-project
 ```
-> **Building a Docker image for a CLI app instead?** Omit `-p 8080:8080` and run `docker run --rm my-project` (and skip [Phase 5A/5B](#phase-5a-first-deployment-to-google-cloud-run-manual-via-gcloud) since CLI tools are not hosted on Cloud Run).
+1. **Check the VS Code terminal:**
+   - Confirm your single-line JSON startup log appears (`"severity": "INFO"`).
+   - Confirm Uvicorn is listening on `http://0.0.0.0:8080` with no permission errors.
+   - Watch live HTTP request logs appear as you test in the browser.
+2. **Check your web browser:**
+   - `http://127.0.0.1:8080/` — FastAPI status JSON (`{"status": "running", ...}`).
+   - `http://127.0.0.1:8080/ui` — Gradio UI (if mounted; test interactive inputs end-to-end).
+   - `http://127.0.0.1:8080/docs` — FastAPI Swagger UI.
+3. Press **`Enter`** and **`Ctrl+C`** in the VS Code terminal to stop and automatically remove (`--rm`) the test container.
+
+> **Building a Docker image for a CLI app instead?** Omit `-p 8080:8080`, run `docker run --rm my-project` to verify terminal output, and skip [Phase 5A/5B](#phase-5a-first-deployment-to-google-cloud-run-manual-via-gcloud) since CLI tools are not hosted on Cloud Run.
 
 ---
 
@@ -742,6 +760,9 @@ Run this one-time setup on your Windows computer:
 ```powershell
 # Set the default Cloud Run region (europe-west1 = Belgium, Tier 1 pricing, low latency to Dublin)
 gcloud config set run/region europe-west1
+
+# Check this and all current settings
+gcloud config list
 ```
 3. Restart VS Code so `gcloud` loads into `PATH`.
 4. Verify the installation and active account in the VS Code terminal:
@@ -768,6 +789,9 @@ Artifact Registry stores your private Docker images and the Cloud Run API runs t
 ```powershell
 # Set your active Google Cloud project in gcloud
 gcloud config set project <PROJECT_ID>
+
+# Check this and all current settings
+gcloud config list
 ```
 2. **Enable the Artifact Registry and Cloud Run APIs** using either method:
    - **Option A (Cloud Console):**
@@ -776,7 +800,11 @@ gcloud config set project <PROJECT_ID>
    - **Option B (VS Code terminal):**
 ```powershell
 # Enable both Artifact Registry and Cloud Run APIs
+# You could add --project=<PROJECT_ID>, otherwise we use the currently set project
 gcloud services enable artifactregistry.googleapis.com run.googleapis.com
+
+# Confirm by querying Google Cloud directly for active services on your current project
+gcloud services list --enabled --filter="NAME:(artifactregistry.googleapis.com OR run.googleapis.com)"
 ```
 3. **Create an Artifact Registry repository:**
    - Open **Artifact Registry** in the Cloud Console and click **Create Repository**.
@@ -790,7 +818,11 @@ gcloud services enable artifactregistry.googleapis.com run.googleapis.com
 4. **Optional (for AI Studio / Gemini agent API keys):** If this project will use Gemini API keys in Google AI Studio, also enable the Generative Language API:
 ```powershell
 # Enable the Gemini / Generative Language API for Google AI Studio API keys
-gcloud services enable generativelanguage.googleapis.com --project=<PROJECT_ID>
+# You could add --project=<PROJECT_ID>, otherwise we use the currently set project
+gcloud services enable generativelanguage.googleapis.com
+
+# Confirm by querying Google Cloud directly for an active service on your current project
+gcloud services list --enabled --filter="config.name:generativelanguage.googleapis.com"
 ```
    - Then create an API key in [Google AI Studio](https://aistudio.google.com/apikey) linked to `<PROJECT_ID>`, store it in your local `.env` for local runs, and configure it in Cloud Run **Variables & Secrets** (or Secret Manager) for live deployment.
 
@@ -799,8 +831,14 @@ Configuring Docker authentication lets your local Docker client push images secu
 
 Run this command in the VS Code terminal so Docker can push images to your Artifact Registry region:
 ```powershell
-# Grant Docker permission to push images to your Artifact Registry region
+# Grant Docker permission to push images to your Artifact Registry region 
 gcloud auth configure-docker <REGION>-docker.pkg.dev
+
+# To confirm, check that there is a credHelpers entry "<REGION>-docker.pkg.dev": "gcloud"
+Get-Content "$env:USERPROFILE\.docker\config.json"
+
+# Verify that Docker's Google Cloud credential helper can fetch a live access token for your region
+"https://<REGION>-docker.pkg.dev" | docker-credential-gcloud get
 ```
 
 ### 5A.5 Tag and Push the Docker Image
@@ -810,6 +848,9 @@ Tag your local Docker image with the full Artifact Registry path (`<REGION>-dock
 ```powershell
 # Tag the local image with the full Artifact Registry path and version tag
 docker tag my-project:latest <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:v0.1.0
+
+# Confirm both 'my-project:latest' and the new Artifact Registry tag share the same IMAGE ID
+docker images
 
 # Push the tagged image to Artifact Registry
 docker push <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:v0.1.0
@@ -823,6 +864,11 @@ Deploy the pushed image from Artifact Registry to Cloud Run:
 ```powershell
 # Deploy the container image to Cloud Run with public unauthenticated access
 gcloud run deploy <SERVICE_NAME> --image <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:v0.1.0 --region <REGION> --allow-unauthenticated
+```
+When the deployment succeeds, `gcloud` prints the active revision and your live HTTPS `Service URL`, for example:
+```text
+Service [my-project] revision [my-project-00001-abc] has been deployed and is serving 100 percent of traffic.
+Service URL: https://my-project-123456789012.europe-west1.run.app
 ```
 - **Public vs. private access:** Use `--allow-unauthenticated` for public web apps and demos so anyone with the URL can open it. Use `--no-allow-unauthenticated` if only authenticated IAM users should access the service.
 - **Environment variables and secrets:** Because `.env` is excluded from the Docker image, pass runtime settings (such as `LOG_LEVEL=INFO`) using `--set-env-vars LOG_LEVEL=INFO` or configure them in **Cloud Console → Cloud Run → Variables & Secrets**.
