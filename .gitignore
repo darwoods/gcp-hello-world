@@ -12,6 +12,6 @@ wheels/
 # Secrets
 .env
 
-# Local runtime logs
-logs/
-*.log
+# Tool caches
+.pytest_cache/
+.ruff_cache/

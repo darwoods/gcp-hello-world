@@ -54,8 +54,8 @@ Once Uvicorn starts (`Uvicorn running on http://127.0.0.1:8080`), open the follo
 
 | URL | What You'll See |
 | :--- | :--- |
-| `http://127.0.0.1:8080/` | **Status JSON** — Returns `{"status": "running", ...}` with paths to the API, docs, and UI. |
-| `http://127.0.0.1:8080/ui` | **Gradio Web UI** — Interactive `"Cloud Run Gradio Test"` page with a **Name** input, **Generate Greeting** button, and **Server Response** output showing the greeting and UTC server time. |
+| `http://127.0.0.1:8080/` | **Gradio Web UI** — Interactive `"Cloud Run Gradio Test"` page with a **Name** input, **Generate Greeting** button, and **Server Response** output showing the greeting and UTC server time. |
+| `http://127.0.0.1:8080/health` | **Status JSON** — Returns `{"status": "running", ...}` with paths to the API, docs, and UI. |
 | `http://127.0.0.1:8080/api/greet?name=Developer` | **Greeting API** — Returns a JSON object with a greeting `message` and UTC `timestamp` (`name` defaults to `"World"` if omitted). |
 | `http://127.0.0.1:8080/docs` | **Swagger UI** — Interactive FastAPI documentation for exploring and testing API endpoints. |
 
@@ -108,7 +108,7 @@ docker build -t gcp-hello-world .
 docker run --rm -p 8080:8080 gcp-hello-world
 ```
 
-Then open `http://127.0.0.1:8080/ui` (or any of the endpoints above) in your browser.
+Then open `http://127.0.0.1:8080/` (or any of the endpoints above) in your browser.
 
 ## Project Structure
 
@@ -136,6 +136,7 @@ gcp-hello-world/
 |-- tests/
 |   `-- test_logic.py               # Unit tests for greeting logic
 |-- .dockerignore
+|-- .env.example
 |-- .gitignore
 |-- .pre-commit-config.yaml
 |-- .python-version
