@@ -44,7 +44,8 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 # Run the app with Uvicorn when the container starts:
 # - sh -c: runs a shell so ${PORT:-8080} expands (exec form alone does not expand env vars)
-# - uvicorn gcp_hello_world.main:app: serves the FastAPI app (with Gradio mounted at /ui)
+# - exec: replaces sh with uvicorn as PID 1 so Ctrl+C and Cloud Run SIGTERM shut down cleanly
+# - uvicorn gcp_hello_world.main:app: serves the FastAPI app (with Gradio mounted at /)
 # - --host 0.0.0.0: listens on all container interfaces so external/Cloud Run traffic can connect
 # - --port ${PORT:-8080}: uses Cloud Run's injected $PORT, defaulting to 8080 locally
-CMD ["sh", "-c", "uvicorn gcp_hello_world.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "exec uvicorn gcp_hello_world.main:app --host 0.0.0.0 --port ${PORT:-8080}"]

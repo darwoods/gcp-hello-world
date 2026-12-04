@@ -16,13 +16,13 @@ app = FastAPI(title="Cloud Run Hybrid Test")
 logger.info("Cloud Run Hybrid Test initialized")
 
 
-@app.get("/")
-async def root():
+@app.get("/health")
+async def health():
     return {
         "status": "running",
         "try_api": "/api/greet?name=Developer",
         "try_swagger_docs": "/docs",
-        "try_gradio_ui": "/ui",
+        "try_gradio_ui": "/",
     }
 
 
@@ -31,6 +31,6 @@ async def api_greet(name: str = "World"):
     return generate_greeting(name)
 
 
-# Mount the Gradio interface at /ui
+# Mount the Gradio interface at the root URL /
 gradio_app = build_gradio_app()
-app = gr.mount_gradio_app(app, gradio_app, path="/ui")
+app = gr.mount_gradio_app(app, gradio_app, path="/")

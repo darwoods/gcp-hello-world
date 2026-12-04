@@ -706,9 +706,10 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 # Run the web app with Uvicorn (works identically in local Docker and Google Cloud Run):
 # - sh -c: runs a shell so ${PORT:-8080} expands (exec form alone does not expand env vars)
+# - exec: replaces sh with uvicorn as PID 1 so Ctrl+C and Cloud Run SIGTERM shut down cleanly
 # - --host 0.0.0.0: listens on all container interfaces so external/Cloud Run traffic can connect
 # - --port ${PORT:-8080}: uses Cloud Run's injected $PORT, defaulting to 8080 locally
-CMD ["sh", "-c", "uvicorn my_project.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "exec uvicorn my_project.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
 ```
 > **Building a Docker image for a CLI app instead?** Replace the `CMD` line above with `CMD ["python", "-m", "my_project.main"]` (no shell or port binding needed).
 
@@ -734,10 +735,19 @@ docker run --rm -p 8080:8080 my-project
    - Confirm Uvicorn is listening on `http://0.0.0.0:8080` with no permission errors.
    - Watch live HTTP request logs appear as you test in the browser.
 2. **Check your web browser:**
-   - `http://127.0.0.1:8080/` — FastAPI status JSON (`{"status": "running", ...}`).
-   - `http://127.0.0.1:8080/ui` — Gradio UI (if mounted; test interactive inputs end-to-end).
+   - `http://127.0.0.1:8080/` — Your main app or mounted Gradio UI (test interactive inputs end-to-end).
+   - `http://127.0.0.1:8080/health` — Status JSON (if you expose a health endpoint alongside a mounted UI).
    - `http://127.0.0.1:8080/docs` — FastAPI Swagger UI.
-3. Press **`Enter`** and **`Ctrl+C`** in the VS Code terminal to stop and automatically remove (`--rm`) the test container.
+3. Press **`Ctrl+C`** (and **`Enter`** if the prompt has not redrawn) in the VS Code terminal to stop and automatically remove (`--rm`) the test container.
+   - *Why `exec` in `Dockerfile` matters:* Without `exec`, `sh` stays as PID 1 and swallows `Ctrl+C` (and Cloud Run's `SIGTERM`), leaving the container running in the background.
+   - *If the terminal freezes or `port 8080 is already allocated`:* Open a second VS Code terminal tab (`+` or `Ctrl+Shift+\``) and stop the container manually:
+```powershell
+# List running containers to find the container ID
+docker ps
+
+# Stop and auto-remove (--rm) the container
+docker stop <CONTAINER_ID>
+```
 
 > **Building a Docker image for a CLI app instead?** Omit `-p 8080:8080`, run `docker run --rm my-project` to verify terminal output, and skip [Phase 5A/5B](#phase-5a-first-deployment-to-google-cloud-run-manual-via-gcloud) since CLI tools are not hosted on Cloud Run.
 
@@ -876,7 +886,7 @@ Service URL: https://my-project-123456789012.europe-west1.run.app
 ### 5A.7 Verify and Share
 Verifying the live URL and Cloud Logging confirms that your container starts, serves HTTP requests, and emits structured JSON logs before you share it; we check Logs in the Cloud Console instead of `gcloud run services logs read` in the terminal because the Console provides `severity` filters and cleaner traceback inspection.
 
-1. Copy the **Service URL** printed by `gcloud run deploy` and open it in your browser (for example, test `/` and `/ui`).
+1. Copy the **Service URL** printed by `gcloud run deploy` and open it in your browser (for example, test `/` and `/health`).
 2. Open **Cloud Console → Cloud Run → your service → Logs** to confirm your `python-json-logger` JSON entries appear with the expected `severity` badges.
 3. Share the Service URL with colleagues.
 
