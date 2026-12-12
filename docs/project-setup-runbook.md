@@ -1020,8 +1020,7 @@ Once `deploy.yml`, `github-deployer`, and Workload Identity Federation are confi
 5. **Rollout:** `google-github-actions/deploy-cloudrun@v2` deploys a new Cloud Run revision and routes 100% of traffic to it while keeping the same Service URL.
 6. **Verify the deployment and find the live URL:**
    - Open the **Actions** tab in GitHub and confirm the **Deploy to Cloud Run** run shows a green checkmark (`✓`).
-   - Find your live **Service URL** using any of these methods:
-     - Expand the `deploy-cloudrun` step in the GitHub Actions log to view the printed URL.
+   - Find your live **Service URL** using either of these methods:
      - Open **Cloud Console → Cloud Run → `<SERVICE_NAME>`** and copy the **URL** at the top of the page.
      - Run this command in the VS Code terminal:
 ```powershell
