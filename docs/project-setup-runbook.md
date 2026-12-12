@@ -897,15 +897,64 @@ Verifying the live URL and Cloud Logging confirms that your container starts, se
 *Set up this phase after your first manual deployment in [Phase 5A](#phase-5a-first-deployment-to-google-cloud-run-manual-via-gcloud) succeeds.*
 
 ### 5B.1 Configure Keyless Authentication (Workload Identity Federation)
-Workload Identity Federation lets GitHub Actions deploy to Google Cloud using short-lived OIDC tokens; we use this instead of a static service-account JSON key so no long-lived secret is ever stored in GitHub.
+Workload Identity Federation lets GitHub Actions deploy to Google Cloud using short-lived OIDC tokens. Use this method instead of a static service-account JSON key so no long-lived secret is ever stored in GitHub.
 
-1. In Google Cloud IAM, create a **Service Account** (for example, `github-deployer`) and grant it these roles on `<PROJECT_ID>`:
+#### 1. Create a Dedicated Deployer Service Account
+Create a separate `github-deployer` Service Account for CI/CD deployments. Do not edit or reuse the **Default compute service account** (`<PROJECT_NUMBER>-compute@developer.gserviceaccount.com`), because Cloud Run uses that account as the *runtime* identity for your running containers.
+
+1. Open **IAM & Admin → Service Accounts** in the Cloud Console.
+2. Click **+ Create service account**.
+3. Enter `github-deployer` as the **Service account name** and click **Create and continue**.
+4. Grant these three roles on `<PROJECT_ID>` and leave **IAM Condition** blank for each role:
    - **Artifact Registry Writer** (`roles/artifactregistry.writer`) — Allows pushing Docker images.
    - **Cloud Run Developer** (`roles/run.developer`) — Allows deploying revisions to Cloud Run.
-   - **Service Account User** (`roles/iam.serviceAccountUser`) — Allows attaching the runtime service account to Cloud Run.
-2. In **IAM & Admin → Workload Identity Federation**, create a **Workload Identity Pool** and an **OIDC Provider** for GitHub (`https://token.actions.githubusercontent.com`), restricted to your repository (`<your-username>/my-project`), and allow that pool to impersonate `github-deployer`.
-3. Add two **Repository Variables** (not Secrets—neither value is private) in GitHub (**Settings → Secrets and variables → Actions → Variables**):
-   - `GCP_WORKLOAD_IDENTITY_PROVIDER` — Full provider resource name (`projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL>/providers/<PROVIDER>`).
+   - **Service Account User** (`roles/iam.serviceAccountUser`) — Allows attaching the runtime service account to Cloud Run during deployment.
+5. Click **Done**.
+
+#### 2. Create a Workload Identity Pool
+A Workload Identity Pool groups external identity providers (such as GitHub) that can exchange OIDC tokens for short-lived Google Cloud credentials.
+
+1. Open **IAM & Admin → Workload Identity Federation** in the Cloud Console. *(Enable the **IAM Service Account Credentials API** if prompted.)*
+2. Click **+ Create pool**.
+3. Enter `github-pool` as the **Name** (and an optional description), then click **Continue**.
+
+#### 3. Add the GitHub OIDC Provider and Attribute Rules
+Setting `https://token.actions.githubusercontent.com` as the issuer lets Google Cloud verify GitHub's signed OIDC tokens. Adding an attribute condition rejects tokens from other GitHub accounts at the pool level.
+
+1. Under **Select a provider**, choose **OpenID Connect (OIDC)**.
+2. Enter `github-provider` as the **Provider name**.
+3. Enter `https://token.actions.githubusercontent.com` as the **Issuer (URL)**.
+4. Leave **Default audience** selected and click **Continue**.
+5. Under **Configure provider attributes**, enter two attribute mappings:
+   - **Google 1:** `google.subject` → **OIDC 1:** `assertion.sub`
+   - **Google 2** *(click **Add mapping**)*: `attribute.repository` → **OIDC 2:** `assertion.repository`
+6. Under **Attribute conditions**, enter one of these conditions:
+   - `assertion.repository_owner == '<your-username>'` — Allows any repository owned by your GitHub account into the pool (useful when sharing one Google Cloud project across multiple small repositories).
+   - `assertion.repository == '<your-username>/my-project'` — Restricts the pool to a single repository.
+7. Click **Save**.
+
+#### 4. Grant the Pool Access to Impersonate `github-deployer`
+Select **Grant access using service account impersonation** instead of *Grant access using federated identities* so GitHub Actions uses `github-deployer` and its three roles. Filtering by `repository` ensures only the approved repository can impersonate `github-deployer`.
+
+1. On the `github-pool` details page, click **Grant access**.
+2. Select **Grant access using service account impersonation**.
+3. Select `github-deployer@<PROJECT_ID>.iam.gserviceaccount.com` under **Service account**.
+4. Under **Select principals**, select **Only identities matching the filter**.
+5. Enter `repository` as the **Attribute name**.
+6. Enter `<your-username>/my-project` as the **Attribute value** (always use the full `owner/repo` format).
+7. Click **Save**, and dismiss the *Configure your application* dialog if it appears.
+
+#### 5. Copy the Provider Resource Name and Add GitHub Repository Variables
+Repository Variables store non-secret identifiers that `google-github-actions/auth@v2` uses to request short-lived OIDC credentials.
+
+1. Run this command in the VS Code terminal to print the exact provider resource name:
+```powershell
+# Print the full Workload Identity Provider resource name for GitHub Actions
+gcloud iam workload-identity-pools providers describe github-provider --location=global --workload-identity-pool=github-pool --format="value(name)"
+```
+2. Open your GitHub repository and go to **Settings → Secrets and variables → Actions → Variables**.
+3. Add two **Repository Variables** (not Secrets—neither value is private):
+   - `GCP_WORKLOAD_IDENTITY_PROVIDER` — Full provider resource name (`projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/github-pool/providers/github-provider`).
    - `GCP_SERVICE_ACCOUNT` — Email of the deployer service account (`github-deployer@<PROJECT_ID>.iam.gserviceaccount.com`).
 
 ### 5B.2 Add `.github/workflows/deploy.yml` (via Branch + PR)
