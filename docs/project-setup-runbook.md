@@ -1005,5 +1005,17 @@ jobs:
           image: <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:${{ github.sha }}
 ```
 
-### 5B.3 Alternative: Manual Redeploy Before CD Is Configured
+### 5B.3 What to Expect After You Merge a Pull Request
+Once `deploy.yml`, `github-deployer`, and Workload Identity Federation are configured, every merged pull request deploys automatically without manual `gcloud` or `docker` commands.
+
+1. **While the pull request is open:** Only the CI workflow (`test-and-lint`) runs. `deploy.yml` does not deploy unmerged branches.
+2. **When you merge the pull request to `main`:** GitHub triggers the **Deploy to Cloud Run** workflow automatically.
+3. **Keyless sign-in:** `google-github-actions/auth@v2` requests a short-lived OIDC token from GitHub and impersonates `github-deployer`.
+4. **Build and push:** GitHub Actions builds the Docker image from `Dockerfile`, tags it with the Git commit SHA, and pushes it to Artifact Registry.
+5. **Rollout:** `google-github-actions/deploy-cloudrun@v2` deploys a new Cloud Run revision and routes 100% of traffic to it while keeping the same Service URL.
+6. **Verify the deployment:**
+   - Open the **Actions** tab in GitHub and confirm the **Deploy to Cloud Run** run shows a green checkmark (`✓`).
+   - Open your existing Cloud Run Service URL in a browser to verify the updated app.
+
+### 5B.4 Alternative: Manual Redeploy Before CD Is Configured
 If you need to push an urgent update before setting up `deploy.yml`, repeat the build, tag (with a new version such as `v0.1.1`), push, and deploy commands from [Sections 4.2](#42-add-docker-support-via-branch--pr) and [5A.5–5A.7](#5a5-tag-and-push-the-docker-image).
