@@ -911,12 +911,17 @@ Create a separate `github-deployer` Service Account for CI/CD deployments. Do no
    - **Service Account User** (`roles/iam.serviceAccountUser`) — Allows attaching the runtime service account to Cloud Run during deployment.
 5. Click **Done**.
 
-#### 2. Create a Workload Identity Pool
-A Workload Identity Pool groups external identity providers (such as GitHub) that can exchange OIDC tokens for short-lived Google Cloud credentials.
+#### 2. Enable the IAM Service Account Credentials API and Create a Workload Identity Pool
+Enable `iamcredentials.googleapis.com` before creating the pool so GitHub Actions can impersonate `github-deployer` without permission errors. A Workload Identity Pool groups external identity providers (such as GitHub) that exchange OIDC tokens for short-lived Google Cloud credentials.
 
-1. Open **IAM & Admin → Workload Identity Federation** in the Cloud Console. *(Enable the **IAM Service Account Credentials API** if prompted.)*
-2. Click **+ Create pool**.
-3. Enter `github-pool` as the **Name** (and an optional description), then click **Continue**.
+1. Enable the **IAM Service Account Credentials API** in the VS Code terminal (or enable it in the Cloud Console under **APIs & Services**):
+```powershell
+# Enable the IAM Service Account Credentials API for Workload Identity impersonation
+gcloud services enable iamcredentials.googleapis.com --project=<PROJECT_ID>
+```
+2. Open **IAM & Admin → Workload Identity Federation** in the Cloud Console.
+3. Click **+ Create pool**.
+4. Enter `github-pool` as the **Name** (and an optional description), then click **Continue**.
 
 #### 3. Add the GitHub OIDC Provider and Attribute Rules
 Setting `https://token.actions.githubusercontent.com` as the issuer lets Google Cloud verify GitHub's signed OIDC tokens. Adding an attribute condition rejects tokens from other GitHub accounts at the pool level.
@@ -1013,9 +1018,17 @@ Once `deploy.yml`, `github-deployer`, and Workload Identity Federation are confi
 3. **Keyless sign-in:** `google-github-actions/auth@v2` requests a short-lived OIDC token from GitHub and impersonates `github-deployer`.
 4. **Build and push:** GitHub Actions builds the Docker image from `Dockerfile`, tags it with the Git commit SHA, and pushes it to Artifact Registry.
 5. **Rollout:** `google-github-actions/deploy-cloudrun@v2` deploys a new Cloud Run revision and routes 100% of traffic to it while keeping the same Service URL.
-6. **Verify the deployment:**
+6. **Verify the deployment and find the live URL:**
    - Open the **Actions** tab in GitHub and confirm the **Deploy to Cloud Run** run shows a green checkmark (`✓`).
-   - Open your existing Cloud Run Service URL in a browser to verify the updated app.
+   - Find your live **Service URL** using any of these methods:
+     - Expand the `deploy-cloudrun` step in the GitHub Actions log to view the printed URL.
+     - Open **Cloud Console → Cloud Run → `<SERVICE_NAME>`** and copy the **URL** at the top of the page.
+     - Run this command in the VS Code terminal:
+```powershell
+# Print the live Cloud Run Service URL
+gcloud run services describe <SERVICE_NAME> --region <REGION> --format="value(status.url)"
+```
+   - Open the **Service URL** in a browser to verify the updated app.
 
 ### 5B.4 Alternative: Manual Redeploy Before CD Is Configured
 If you need to push an urgent update before setting up `deploy.yml`, repeat the build, tag (with a new version such as `v0.1.1`), push, and deploy commands from [Sections 4.2](#42-add-docker-support-via-branch--pr) and [5A.5–5A.7](#5a5-tag-and-push-the-docker-image).

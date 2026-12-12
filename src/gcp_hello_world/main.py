@@ -1,4 +1,4 @@
-# A simple Cloud Run hybrid demo
+# A simple GCP Hello World test
 
 import logging
 
@@ -12,8 +12,8 @@ from .ui import build_gradio_app
 setup_logging()
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Cloud Run Hybrid Test")
-logger.info("Cloud Run Hybrid Test initialized")
+app = FastAPI(title="GCP Hello World Test")
+logger.info("GCP Hello World Test initialized")
 
 
 @app.get("/health")
