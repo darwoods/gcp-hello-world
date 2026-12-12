@@ -1,0 +1,41 @@
+name: Deploy to Cloud Run
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  # Required for Workload Identity Federation (OIDC) tokens
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Authenticate to Google Cloud using short-lived OIDC tokens
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      # Configure Docker to push to your Artifact Registry region
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
+
+      # Build and push the image tagged with the Git commit SHA
+      - name: Build and push image
+        run: |
+          docker build -t europe-west1-docker.pkg.dev/agentic-systems-dw/apps/gcp-hello-world:${{ github.sha }} .
+          docker push europe-west1-docker.pkg.dev/agentic-systems-dw/apps/gcp-hello-world:${{ github.sha }}
+
+      # Deploy the newly pushed image revision to Cloud Run
+      - uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: gcp-hello-world
+          region: europe-west1
+          image: europe-west1-docker.pkg.dev/agentic-systems-dw/apps/gcp-hello-world:${{ github.sha }}
