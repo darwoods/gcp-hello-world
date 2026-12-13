@@ -101,14 +101,20 @@ uv run pytest
 
 ## Docker
 
-Build and run the container locally (exposing port `8080`, matching Cloud Run's default `$PORT`):
+Build and run the container locally (exposing port `8080`, matching Cloud Run's default `$PORT`). Target `linux/amd64` with `--provenance=false --sbom=false` so only a single-architecture image without extra attestation manifests is built and pushed to Artifact Registry:
 
 ```powershell
-docker build -t gcp-hello-world .
+docker build --platform linux/amd64 --provenance=false --sbom=false -t gcp-hello-world .
 docker run --rm -p 8080:8080 gcp-hello-world
 ```
 
 Then open `http://127.0.0.1:8080/` (or any of the endpoints above) in your browser.
+
+## CI/CD & Deployment
+
+- **Pull requests to `main`:** `.github/workflows/ci.yml` runs `ruff check`, `ruff format --check`, and `pytest`.
+- **Merges to `main`:** `.github/workflows/deploy.yml` builds the `linux/amd64` Docker image, pushes it to Artifact Registry, and deploys the new revision to Google Cloud Run, while `.github/workflows/release-drafter.yml` updates draft release notes.
+- For full setup, daily workflow, and cost-protection steps, see [docs/project-setup-runbook.md](docs/project-setup-runbook.md).
 
 ## Project Structure
 
@@ -117,13 +123,14 @@ gcp-hello-world/
 |-- .github/
 |   |-- workflows/
 |   |   |-- ci.yml                  # PR lint, format, and pytest checks
+|   |   |-- deploy.yml              # Build & deploy to Cloud Run on merge to main
 |   |   `-- release-drafter.yml     # Draft release notes on merge to main
 |   |-- pull_request_template.md
 |   `-- release-drafter.yml
 |-- .vscode/
 |   `-- settings.json               # Workspace Ruff & Pylance settings
 |-- docs/
-|   `-- project-setup-runbook.md    # Project setup and tooling runbook
+|   `-- project-setup-runbook.md    # Setup, deployment, and cost-protection runbook
 |-- src/
 |   |-- gcp_hello_world/
 |   |   |-- __init__.py
@@ -140,6 +147,8 @@ gcp-hello-world/
 |-- .gitignore
 |-- .pre-commit-config.yaml
 |-- .python-version
+|-- AGENTS.md
+|-- CLAUDE.md
 |-- Dockerfile
 |-- pyproject.toml
 |-- uv.lock

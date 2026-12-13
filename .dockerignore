@@ -5,16 +5,24 @@
 .vscode
 .pre-commit-config.yaml
 
-# Exclude local virtual environment and secrets
+# Exclude local virtual environments and secrets
 .venv
+venv
 .env
 
-# Exclude Python bytecode and tool caches
+# Exclude Python bytecode, notebooks, and tool caches
 __pycache__
 *.py[oc]
+*.ipynb
 .pytest_cache
 .ruff_cache
 
-# Exclude tests and documentation not needed at runtime
+# Exclude tests, documentation, and container/repo metadata not needed at runtime
 tests/
 docs/
+README.md
+AGENTS.md
+CLAUDE.md
+.python-version
+Dockerfile
+.dockerignore

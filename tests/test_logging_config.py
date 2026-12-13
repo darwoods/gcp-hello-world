@@ -19,3 +19,9 @@ def test_setup_logging_respects_log_level_env(monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     setup_logging()
     assert logging.getLogger().level == logging.DEBUG
+
+
+def test_setup_logging_invalid_log_level_falls_back_to_info(monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "INVALID")
+    setup_logging()
+    assert logging.getLogger().level == logging.INFO

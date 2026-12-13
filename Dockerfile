@@ -14,14 +14,17 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 
 # Install locked runtime dependencies only (--frozen enforces uv.lock;
-# --no-dev excludes test/lint tools; --no-install-project skips our app for now)
-RUN uv sync --frozen --no-install-project --no-dev
+# --no-dev excludes test/lint tools; --no-install-project skips our app for now;
+# BuildKit cache mount keeps uv's download cache out of the image layer)
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-dev
 
 # Copy the remaining project files (filtered by .dockerignore)
 COPY . .
 
 # Install the local application package into /app/.venv
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
 
 # Stage 2: Minimal non-root production runtime image (no uv binaries or build cache)
 FROM python:3.12-slim
@@ -39,8 +42,11 @@ COPY --from=builder /app/src /app/src
 # Switch to the non-root user before starting the application
 USER appuser
 
-# Put the virtual environment's python and uvicorn executables on PATH
-ENV PATH="/app/.venv/bin:$PATH"
+# Prevent Python from writing .pyc files, ensure unbuffered logs for Cloud Run,
+# and put the virtual environment's python and uvicorn executables on PATH
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
 
 # Run the app with Uvicorn when the container starts:
 # - sh -c: runs a shell so ${PORT:-8080} expands (exec form alone does not expand env vars)
