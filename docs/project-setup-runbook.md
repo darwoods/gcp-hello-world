@@ -704,9 +704,9 @@ __pycache__
 .ruff_cache
 
 # Exclude tests, documentation, and container/repo metadata not needed at runtime
+# (Keep README.md because pyproject.toml references it when building the package in Stage 1)
 tests/
 docs/
-README.md
 AGENTS.md
 CLAUDE.md
 .python-version
@@ -1102,7 +1102,7 @@ If you need to push an urgent update before setting up `deploy.yml`, repeat the 
 
 ## Appendix A: Cost-Protection Guide for Cloud Run and Gemini API Demos
 
-Use this guide to keep public AI and non-AI portfolio demos within your monthly US\$10 (~€9.25) Google AI Pro credit while running on Paid Tier 1 in a single Google Cloud project. It covers billing caps, scaling limits, Firestore persistent rate limiting, code-level token guards, and container/storage cleanup policies.
+Use this guide to keep public AI and non-AI portfolio demos within your monthly US\$10 (~€9.25) Google AI Pro credit while running on Paid Tier 1 in a single Google Cloud project. It covers billing caps, scaling limits, code-level token guards, and container/storage cleanup policies.
 
 ### A.1 Fund the Minimum Prepay Balance and Disable Auto-Reload
 **Purpose:** Unlock Paid Tier 1 on the Gemini API (removing Free Tier prompt logging and low rate limits) while preventing automatic card charges. Google requires a minimum initial Prepay deposit (US\$5 / ~€5) to enable paid API usage, and draws from eligible monthly promotional credits first while your Prepay balance remains strictly above \$0.
@@ -1171,45 +1171,7 @@ demo.queue(max_size=10)
 demo.launch(server_name="0.0.0.0", server_port=port)
 ```
 
-### A.7 Add a Persistent Daily Quota Gate Using Firestore
-**Purpose:** Enforce a strict 24-hour request ceiling across your demo app that persists across Cloud Run scale-to-zero cold starts and instance restarts. Firestore's Always-Free tier includes 50,000 reads, 20,000 writes, and 1 GiB of storage per day at €0.00.
-
-1. Create the Firestore database:
-   - Open **Databases → Firestore** (not Filestore under Storage) in the Google Cloud Console and click **Create database**.
-   - **Database ID:** Leave as `(default)` so `firestore.Client()` connects automatically.
-   - **Edition & Mode:** Select **Standard edition** (and **Native mode** if prompted, rather than Datastore mode or Enterprise MongoDB compatibility).
-   - **Security Rules:** Select **Restrictive** to block direct browser SDK access while allowing your Cloud Run service account via server-side IAM.
-   - **Location:** Select **Region** (not Multi-region) and choose `europe-west1` (Belgium) to co-locate with Cloud Run.
-   - **Disaster Recovery & Encryption:** Leave defaults (Point-in-time recovery disabled, Delete protection disabled, Google-managed encryption key) to avoid extra storage or Cloud KMS charges.
-   - Click **Create**.
-2. Add the Firestore client library to your project:
-```powershell
-# Add google-cloud-firestore to pyproject.toml and uv.lock (or add it to requirements.txt if using pip)
-uv add google-cloud-firestore
-```
-3. Add an atomic daily counter check before running your agent workflow:
-```python
-import datetime
-from google.cloud import firestore
-
-# Initialize the default Firestore client and set the daily request ceiling
-db = firestore.Client()
-DAILY_LIMIT = 200
-
-
-# Check and increment today's request counter before invoking Gemini
-def allow_demo_request() -> bool:
-    today_key = str(datetime.date.today())
-    doc_ref = db.collection("demo_quotas").document(today_key)
-    snap = doc_ref.get()
-    current_count = snap.to_dict().get("count", 0) if snap.exists else 0
-    if current_count >= DAILY_LIMIT:
-        return False
-    doc_ref.set({"count": firestore.Increment(1)}, merge=True)
-    return True
-```
-
-### A.8 Add Code-Level Loop, Token, and Input Guards
+### A.7 Add Code-Level Loop, Token, and Input Guards
 **Purpose:** Stop stuck reasoning loops or oversized pasted prompts inside each request before external billing caps react.
 
 1. Reject oversized inputs in your UI handler before calling Gemini:
@@ -1229,7 +1191,7 @@ for step in range(MAX_STEPS):
         break
 ```
 
-### A.9 Keep Docker Images Lean and Configure Artifact Registry and Storage Cleanup
+### A.8 Keep Docker Images Lean and Configure Artifact Registry and Storage Cleanup
 **Purpose:** Keep container footprints small and prevent old Docker images (and temporary Cloud Build archives, if used) from exceeding the free storage tiers (0.5 GiB for Artifact Registry; 5 GB for Cloud Storage).
 
 1. **Build lean, single-architecture (`linux/amd64`) images:**

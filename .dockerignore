@@ -18,9 +18,9 @@ __pycache__
 .ruff_cache
 
 # Exclude tests, documentation, and container/repo metadata not needed at runtime
+# (Keep README.md because pyproject.toml references it when building the package in Stage 1)
 tests/
 docs/
-README.md
 AGENTS.md
 CLAUDE.md
 .python-version
