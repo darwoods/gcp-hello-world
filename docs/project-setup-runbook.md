@@ -4,13 +4,60 @@ This runbook is a preflight checklist and step-by-step guide for Python projects
 
 ---
 
+## Quick Start: Update and Deploy an Existing Project
+
+Use these steps when your repository, Docker setup, and GitHub Actions deployment are already configured. You do not need to build or push the Docker image locally.
+
+1. **Sync `main` and create a feature branch:**
+```powershell
+# Switch to main, pull the latest commits, and create a new feature branch
+git switch main ; git pull ; git checkout -b feat/your-feature
+```
+2. **Make your code changes and save in VS Code:**
+   - Saving a Python file triggers `.vscode/settings.json` automatically: Ruff formats the file, applies safe lint fixes (`source.fixAll.ruff`), and sorts imports (`source.organizeImports.ruff`), while Pylance checks types in `standard` mode.
+   - *(Optional)* Run lint, format, and unit tests manually before committing:
+```powershell
+# Run lint, format, and unit tests manually before committing
+uv run ruff check . ; uv run ruff format --check . ; uv run pytest
+```
+3. *(Optional)* **Test the container locally before committing or merging:**
+   - **Run this step** when you change `Dockerfile`, `.dockerignore`, dependencies (`pyproject.toml` / `uv.lock`), or Python code that touches file paths, `appuser` permissions, environment variables, or app startup (`.github/workflows/ci.yml` does not build Docker images).
+   - **Skip this step** for documentation-only changes, or routine Python logic edits already verified by `pytest` and `uv run uvicorn`.
+```powershell
+# Build the single-architecture image and run a local smoke test (requires Docker Desktop)
+docker build --platform linux/amd64 --provenance=false --sbom=false -t gcp-hello-world .
+docker run --rm -p 8080:8080 gcp-hello-world
+```
+4. **Commit and push your branch:**
+```powershell
+# Stage all changes, commit (pre-commit hooks run automatically), and push to GitHub
+git add -A ; git commit -m "Describe your change" ; git push -u origin feat/your-feature
+```
+5. **Open and merge the pull request on GitHub:**
+   - Open the pull request against `main` (add a matching PR label for release notes).
+   - Opening the pull request triggers `.github/workflows/ci.yml` (**CI** / `test-and-lint`), which runs `uv sync --frozen`, `ruff check`, `ruff format --check`, and `pytest`.
+   - Wait for `test-and-lint` to pass, then click **Merge pull request**.
+6. **Verify the automatic deployment and draft release:**
+   - Merging to `main` triggers `.github/workflows/deploy.yml` (**Deploy to Cloud Run**), which authenticates via OIDC, builds the `linux/amd64` Docker image, pushes it to Artifact Registry, and updates Cloud Run.
+   - Merging to `main` also triggers `.github/workflows/release-drafter.yml` (**Release Drafter**), which reads the merged PR title, number, and label to update your private **Draft** release notes under **Releases**.
+   - Open the **Actions** tab on GitHub to confirm both workflows pass.
+7. **Sync `main` locally:**
+```powershell
+# Switch back to main, pull the merged commit, and delete merged local branches
+git switch main ; git pull ; git cleanup
+```
+
+---
+
 ## Workflow Overview
 
 Use this flow diagram to find your current stage and jump to the matching section.
 
 ```mermaid
 flowchart TD
-    Start(["Start"]) --> Q1{"New Windows machine\nor first VS Code setup?"}
+    Start(["Start"]) --> Q0{"Repo, Docker & CD\nalready configured?"}
+    Q0 -- "Yes" --> QS["Quick Start: Branch, PR & Merge\n(ci.yml, deploy.yml, release-drafter.yml)"]
+    Q0 -- "No" --> Q1{"New Windows machine\nor first VS Code setup?"}
     Q1 -- "Yes" --> P0["Phase 0: Machine & VS Code Setup"]
     Q1 -- "No" --> P0B["Phase 0.5: VS Code Startup Preflight"]
     P0 --> P0B
@@ -45,6 +92,8 @@ flowchart TD
     Q8 -- "No" --> P3
     Q9 -- "Yes" --> P5A["Phase 5A: First Manual Deploy"]
     Q9 -- "No" --> P5B["Phase 5B: Automated GitHub Actions CD"]
+    P5A --> AppA["Appendix A: Cost-Protection Guide"]
+    P5B --> AppA
 ```
 
 ---
@@ -642,19 +691,27 @@ Once your app structure and `uv.lock` are stable, add `.dockerignore` and `Docke
 .vscode
 .pre-commit-config.yaml
 
-# Exclude local virtual environment and secrets
+# Exclude local virtual environments and secrets
 .venv
+venv
 .env
 
-# Exclude Python bytecode and tool caches
+# Exclude Python bytecode, notebooks, and tool caches
 __pycache__
 *.py[oc]
+*.ipynb
 .pytest_cache
 .ruff_cache
 
-# Exclude tests and documentation not needed at runtime
+# Exclude tests, documentation, and container/repo metadata not needed at runtime
 tests/
 docs/
+README.md
+AGENTS.md
+CLAUDE.md
+.python-version
+Dockerfile
+.dockerignore
 ```
 > **Note:** Double-check `.dockerignore` for any other project-specific files or folders (such as local log files like `logs/` or `*.log`, sample data, or docs) so they are not copied into the Docker image.
 
@@ -676,14 +733,17 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 
 # Install locked runtime dependencies only (--frozen enforces uv.lock;
-# --no-dev excludes test/lint tools; --no-install-project skips your app for now)
-RUN uv sync --frozen --no-install-project --no-dev
+# --no-dev excludes test/lint tools; --no-install-project skips your app for now;
+# BuildKit cache mount keeps uv's download cache out of the image layer)
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-dev
 
 # Copy the remaining project files (filtered by .dockerignore)
 COPY . .
 
 # Install your local application package into /app/.venv
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
 
 # Stage 2: Minimal non-root production runtime image (no uv binaries or build cache)
 FROM python:3.12-slim
@@ -701,8 +761,11 @@ COPY --from=builder /app/src /app/src
 # Switch to the non-root user before starting the application
 USER appuser
 
-# Put the virtual environment's python and uvicorn executables on PATH
-ENV PATH="/app/.venv/bin:$PATH"
+# Prevent Python from writing .pyc files, enable unbuffered logs for Cloud Run,
+# and add the virtual environment binaries to PATH
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
 
 # Run the web app with Uvicorn (works identically in local Docker and Google Cloud Run):
 # - sh -c: runs a shell so ${PORT:-8080} expands (exec form alone does not expand env vars)
@@ -715,9 +778,9 @@ CMD ["sh", "-c", "exec uvicorn my_project.main:app --host 0.0.0.0 --port ${PORT:
 
 3. **Build and verify the Docker image** (same image you will push to Cloud Run). On Windows, Docker Desktop stores images inside its own internal WSL 2 virtual disk (managed via `docker images`, not File Explorer):
 ```powershell
-# Build the Docker image from the Dockerfile in the current directory.
-# Commonly my-project is the name of the GitHub project repo for consistency.
-docker build -t my-project .
+# Build a single-architecture linux/amd64 image without provenance or SBOM attestations
+# to keep Artifact Registry storage minimal
+docker build --platform linux/amd64 --provenance=false --sbom=false -t my-project .
 
 # Above we did not specify a build version for the image. This is standard practice.
 # Instead the tag defaults to 'latest'. Confirm this by listing the local image.
@@ -825,6 +888,7 @@ gcloud services list --enabled --filter="NAME:(artifactregistry.googleapis.com O
      - **Location type / Region:** Select a **Region** close to you or your users (for example, `europe-west1`).
      - **Encryption:** Select **Google-managed encryption key**.
      - **Vulnerability scanning:** Select **Disabled** to avoid extra costs.
+     - **Cleanup policies:** Configure a cleanup policy (for example, keep only the 2 most recent tagged versions and delete untagged images) to stay within the 0.5 GiB free storage tier.
 4. **Optional (for AI Studio / Gemini agent API keys):** If this project will use Gemini API keys in Google AI Studio, also enable the Generative Language API:
 ```powershell
 # Enable the Gemini / Generative Language API for Google AI Studio API keys
@@ -996,10 +1060,11 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - run: gcloud auth configure-docker <REGION>-docker.pkg.dev --quiet
 
-      # Build and push the image tagged with the Git commit SHA
+      # Build a single-architecture linux/amd64 image without provenance or SBOM attestations,
+      # then push the image tagged with the Git commit SHA
       - name: Build and push image
         run: |
-          docker build -t <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:${{ github.sha }} .
+          docker build --platform linux/amd64 --provenance=false --sbom=false -t <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:${{ github.sha }} .
           docker push <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/my-project:${{ github.sha }}
 
       # Deploy the newly pushed image revision to Cloud Run
@@ -1031,3 +1096,172 @@ gcloud run services describe <SERVICE_NAME> --region <REGION> --format="value(st
 
 ### 5B.4 Alternative: Manual Redeploy Before CD Is Configured
 If you need to push an urgent update before setting up `deploy.yml`, repeat the build, tag (with a new version such as `v0.1.1`), push, and deploy commands from [Sections 4.2](#42-add-docker-support-via-branch--pr) and [5A.5–5A.7](#5a5-tag-and-push-the-docker-image).
+
+
+---
+
+## Appendix A: Cost-Protection Guide for Cloud Run and Gemini API Demos
+
+Use this guide to keep public AI and non-AI portfolio demos within your monthly US\$10 (~€9.25) Google AI Pro credit while running on Paid Tier 1 in a single Google Cloud project. It covers billing caps, scaling limits, Firestore persistent rate limiting, code-level token guards, and container/storage cleanup policies.
+
+### A.1 Fund the Minimum Prepay Balance and Disable Auto-Reload
+**Purpose:** Unlock Paid Tier 1 on the Gemini API (removing Free Tier prompt logging and low rate limits) while preventing automatic card charges. Google requires a minimum initial Prepay deposit (US\$5 / ~€5) to enable paid API usage, and draws from eligible monthly promotional credits first while your Prepay balance remains strictly above \$0.
+
+> **Note:** For billing accounts opened after March 2, 2026, general Google Cloud promotional credits apply to infrastructure such as Cloud Run rather than Gemini API calls. Claimed Google AI Pro monthly API credits apply directly to Gemini API calls once your Prepay balance is active.
+
+1. Open the Google AI Studio **Billing** page.
+2. Link your Cloud Billing account to your demo project.
+3. Add the minimum Prepay credit deposit (for example, €5 or \$5).
+4. On the **Prepay balance** card, locate **Auto-reload** and verify that it is set to **Off**.
+5. If **Auto-reload** is enabled, click **Manage** or **Edit auto-reload** and switch it off.
+
+### A.2 Set Your Cloud Run Spend Cap (€3.50/month)
+**Purpose:** Enforce a monthly budget ceiling for Cloud Run compute and hosting across all apps in your project. Budget caps evaluate gross estimated usage before credits apply, so capping Cloud Run at €3.50 leaves a buffer for the ~10-minute billing reporting delay.
+
+1. Open the Google Cloud Console and go to **Billing → Budgets & alerts**.
+2. Click **Create budget**.
+3. Enter a name (for example, `Cloud Run Demo Cap`) and select **Spend cap enforcement**.
+4. Under **Scope**, select your demo project.
+5. Filter **Services** to select **Cloud Run** only, then click **Next**.
+6. Under **Amount**, select **Specified amount**, enter `3.50`, and click **Next**.
+7. Keep the default email alert thresholds (`50%`, `80%`, `100%`) enabled and click **Finish**.
+
+### A.3 Set Your Gemini API Spend Cap (€4.50 or \$5.00/month)
+**Purpose:** Enforce a monthly spending ceiling exclusively for Gemini API token usage. Combined with your €3.50 Cloud Run cap, this limits total monthly gross exposure to ~€8.00 and pauses AI calls automatically if demos approach your limit.
+
+1. Open the Google AI Studio **Spend** page.
+2. Select your demo project from the project selector.
+3. Locate the **Monthly spend cap** section and click **Edit spend cap**.
+4. Check the currency symbol in the input box: enter `4.50` for `€`, or `5` for `\$`.
+5. Click **Save**.
+
+### A.4 Enable Billing Anomaly Detection
+**Purpose:** Detect unusual daily spend spikes on AI services and Cloud Run early, before monthly thresholds are reached.
+
+1. Open the Google Cloud Console and go to **Billing → Anomalies** (or search **Anomalies** in the top search bar).
+2. Confirm that anomaly detection is active for your billing account.
+3. Verify that **Early Anomalies on AI Services** notifications are enabled.
+
+### A.5 Verify Your Tier 1 Rate Limits in AI Studio
+**Purpose:** Confirm your project is locked to Paid Tier 1 and inspect the read-only platform ceilings (RPM, TPM, RPD) without filtering Cloud Console IAM Quotas.
+
+1. Open Google AI Studio and go to **Dashboard → Rate Limits** (or **Usage & Billing → Rate Limits**).
+2. Select your demo project from the project dropdown.
+3. Confirm that the tier badge displays **Paid Tier 1**.
+4. Review the **RPM** (Requests Per Minute), **TPM** (Tokens Per Minute), and **RPD** (Requests Per Day) ceilings for the models in your apps.
+
+### A.6 Configure Cloud Run Scaling, Concurrency, and Bot Queuing (Per App)
+**Purpose:** Reduce idle hosting fees to €0.00 (`min-instances = 0`), stop traffic spikes from starting extra paid containers (`max-instances = 1`), and queue concurrent visitors on a single instance.
+
+Repeat these steps for every Cloud Run service (AI and non-AI) in your project:
+
+1. Open the Google Cloud Run Console and click your app name.
+2. Select the **Scaling** tab and configure **Autoscaling**:
+   - Set **Minimum instances** to `0`.
+   - Set **Maximum instances** to `1` (or `2` if the app runs heavy local processing).
+3. On the **General / Settings** tab (or under **Networking & Security / Container settings**), verify these values:
+   - **Billing:** `Request-based` (so idle time between visits costs €0.00).
+   - **Maximum concurrent requests per instance:** `80`.
+   - **Request timeout:** `60` seconds for non-AI web apps, or `120–300` seconds for multi-step agentic AI apps.
+4. Click **View diff & redeploy**, then click **Deploy changes**.
+5. In your Gradio app, enable request queuing to prevent automated bots from flooding the endpoint:
+```python
+# Queue up to 10 concurrent visitors before rejecting excess bot traffic
+demo.queue(max_size=10)
+demo.launch(server_name="0.0.0.0", server_port=port)
+```
+
+### A.7 Add a Persistent Daily Quota Gate Using Firestore
+**Purpose:** Enforce a strict 24-hour request ceiling across your demo app that persists across Cloud Run scale-to-zero cold starts and instance restarts. Firestore's Always-Free tier includes 50,000 reads, 20,000 writes, and 1 GiB of storage per day at €0.00.
+
+1. Create the Firestore database:
+   - Open **Databases → Firestore** (not Filestore under Storage) in the Google Cloud Console and click **Create database**.
+   - **Database ID:** Leave as `(default)` so `firestore.Client()` connects automatically.
+   - **Edition & Mode:** Select **Standard edition** (and **Native mode** if prompted, rather than Datastore mode or Enterprise MongoDB compatibility).
+   - **Security Rules:** Select **Restrictive** to block direct browser SDK access while allowing your Cloud Run service account via server-side IAM.
+   - **Location:** Select **Region** (not Multi-region) and choose `europe-west1` (Belgium) to co-locate with Cloud Run.
+   - **Disaster Recovery & Encryption:** Leave defaults (Point-in-time recovery disabled, Delete protection disabled, Google-managed encryption key) to avoid extra storage or Cloud KMS charges.
+   - Click **Create**.
+2. Add the Firestore client library to your project:
+```powershell
+# Add google-cloud-firestore to pyproject.toml and uv.lock (or add it to requirements.txt if using pip)
+uv add google-cloud-firestore
+```
+3. Add an atomic daily counter check before running your agent workflow:
+```python
+import datetime
+from google.cloud import firestore
+
+# Initialize the default Firestore client and set the daily request ceiling
+db = firestore.Client()
+DAILY_LIMIT = 200
+
+
+# Check and increment today's request counter before invoking Gemini
+def allow_demo_request() -> bool:
+    today_key = str(datetime.date.today())
+    doc_ref = db.collection("demo_quotas").document(today_key)
+    snap = doc_ref.get()
+    current_count = snap.to_dict().get("count", 0) if snap.exists else 0
+    if current_count >= DAILY_LIMIT:
+        return False
+    doc_ref.set({"count": firestore.Increment(1)}, merge=True)
+    return True
+```
+
+### A.8 Add Code-Level Loop, Token, and Input Guards
+**Purpose:** Stop stuck reasoning loops or oversized pasted prompts inside each request before external billing caps react.
+
+1. Reject oversized inputs in your UI handler before calling Gemini:
+```python
+# Reject prompts longer than 2,000 characters
+if len(topic) > 2000:
+    return "Please enter a shorter topic (under 2,000 characters)."
+```
+2. Set `max_output_tokens=1500` in your Gemini `GenerateContentConfig` and use lightweight models (such as `gemini-2.5-flash`) for intermediate scraping and summarization steps.
+3. Cap agent loop iterations per request:
+```python
+# Stop the agent loop after at most 6 turns
+MAX_STEPS = 6
+for step in range(MAX_STEPS):
+    response = client.models.generate_content(...)
+    if not response.function_calls:
+        break
+```
+
+### A.9 Keep Docker Images Lean and Configure Artifact Registry and Storage Cleanup
+**Purpose:** Keep container footprints small and prevent old Docker images (and temporary Cloud Build archives, if used) from exceeding the free storage tiers (0.5 GiB for Artifact Registry; 5 GB for Cloud Storage).
+
+1. **Build lean, single-architecture (`linux/amd64`) images:**
+   - Use a `-slim` base image (such as `python:3.12-slim` with `uv` multi-stage builds, or `python:3.11-slim` with `pip install --no-cache-dir -r requirements.txt`) and a `.dockerignore` file excluding `.venv/`, `venv/`, `__pycache__/`, `.git/`, `.env`, and `*.ipynb`.
+   - Pass `--platform linux/amd64 --provenance=false --sbom=false` so Docker does not push unused `arm64` images or attestation manifests:
+```powershell
+# Build a single-architecture linux/amd64 image without provenance or SBOM attestations
+docker build --platform linux/amd64 --provenance=false --sbom=false -t europe-west1-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>/<IMAGE_NAME>:v1 .
+
+# Check total deduplicated repository size in Artifact Registry
+gcloud artifacts repositories list --format="table(name,format,location,sizeBytes)"
+```
+2. **Configure Artifact Registry cleanup policies (Keep + Delete):**
+   - Open **Artifact Registry → Repositories**, click your repository (for example, `apps` or `agent-repo`), and click **Edit repository** (or open the **Cleanup policies** tab).
+   - Ignore the **Artifact analysis** warning (`Container scanning API is disabled`)—do not enable container scanning, because it bills per scanned image.
+   - Click **Add a cleanup policy** to create the Keep rule:
+     - **Name:** `keep-recent-versions`
+     - **Policy type:** `Keep most recent versions`
+     - **Keep count:** `1` (or `2` to keep one rollback version per app; GitHub holds your full source history)
+   - Click **Add a cleanup policy** again to create the Delete rule:
+     - **Name:** `delete-old-artifacts`
+     - **Policy type:** `Conditional delete`
+     - **Tag state:** `Any tag state`
+     - **Older than:** `1d` (or `7d`; deletes older tagged images and orphaned untagged layers during the daily cleanup sweep while the Keep rule protects recent versions)
+   - Select **Delete artifacts** (instead of Dry run) and click **Update**.
+3. **Configure a Cloud Build bucket lifecycle rule (only if using Cloud Build or source deploys):**
+   - **Skip this step** if you build Docker images locally (`docker build` + `docker push`) or in GitHub Actions—Cloud Build is bypassed, no Cloud Storage bucket is created, and **Cloud Storage → Buckets** stays at €0.00.
+   - **Follow this step** if you ever run `gcloud builds submit`, `gcloud run deploy --source .`, or a Cloud Build GitHub trigger, which creates `<PROJECT_ID>_cloudbuild` (or `run-sources-<PROJECT_ID>-<REGION>`).
+   - *(Optional)* To store staging archives in `europe-west1` instead of Cloud Build's default multi-region bucket, create a regional bucket named `<PROJECT_ID>-build-staging` (`Location type: Region → europe-west1`, `Standard` storage class) and pass `--gcs-source-staging-dir=gs://<PROJECT_ID>-build-staging` on build commands.
+   - Once the bucket appears in **Cloud Storage → Buckets**:
+     1. Click the bucket name to open its details page.
+     2. Select the **Lifecycle** tab and click **Add a rule**.
+     3. Under **Select an action**, choose **Delete object** (do not choose Nearline/Coldline/Archive, which carry 30-to-365-day minimum storage charges) and click **Continue**.
+     4. Under **Select object conditions**, check **Age**, enter `3` (days), leave other conditions unchecked, and click **Continue**.
+     5. Review the summary (`Delete object when object is 3+ days old`) and click **Create**.

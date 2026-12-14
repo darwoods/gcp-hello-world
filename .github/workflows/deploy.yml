@@ -27,10 +27,11 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - run: gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
 
-      # Build and push the image tagged with the Git commit SHA
+      # Build for linux/amd64 without provenance or SBOM attestations to keep Artifact Registry storage minimal,
+      # then push the image tagged with the Git commit SHA
       - name: Build and push image
         run: |
-          docker build -t europe-west1-docker.pkg.dev/agentic-systems-dw/apps/gcp-hello-world:${{ github.sha }} .
+          docker build --platform linux/amd64 --provenance=false --sbom=false -t europe-west1-docker.pkg.dev/agentic-systems-dw/apps/gcp-hello-world:${{ github.sha }} .
           docker push europe-west1-docker.pkg.dev/agentic-systems-dw/apps/gcp-hello-world:${{ github.sha }}
 
       # Deploy the newly pushed image revision to Cloud Run
